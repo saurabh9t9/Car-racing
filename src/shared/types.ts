@@ -22,7 +22,80 @@ export interface VehicleConfig {
 }
 
 export type TrackTheme = 'alpine' | 'sunset' | 'midnight' | 'coastal' | 'sakura';
-export type WeatherPreset = 'sunny' | 'rainy' | 'night';
+export type WeatherPreset = 'sunny' | 'cloudy' | 'rainy' | 'foggy' | 'snowy';
+
+export type CurbStyle = 'red-white' | 'blue-white' | 'yellow-black' | 'none';
+export type BuilderLightingPreset = 'day' | 'sunset' | 'night' | 'overcast' | 'studio';
+export type BuilderBiomePreset =
+  | TrackTheme
+  | 'gp-turf'
+  | 'desert-canyon'
+  | 'night-tarmac'
+  | 'studio-concrete';
+
+export interface LocalOBB {
+  offsetX: number;
+  offsetZ: number;
+  halfW: number;
+  halfD: number;
+  minY: number;
+  maxY: number;
+}
+
+export interface WorldOBB {
+  instanceId: string;
+  cx: number;
+  cz: number;
+  halfW: number;
+  halfD: number;
+  cosY: number;
+  sinY: number;
+  minY: number;
+  maxY: number;
+}
+
+export interface PublishedPlacedProp {
+  instanceId: string;
+  assetId: string;
+  name: string;
+  position: [number, number, number];
+  rotation: [number, number, number];
+  scale: [number, number, number];
+  allowOverlap?: boolean;
+  allowSink?: boolean;
+  solidPhysics?: boolean;
+  colliders?: LocalOBB[];
+}
+
+export interface BuilderPoint2D {
+  x: number;
+  y: number;
+}
+
+export interface BuilderTrackConfig {
+  points: BuilderPoint2D[];
+  width: number;
+  curbStyle: CurbStyle;
+  elevationScale: number;
+  worldScale: number;
+  closed: boolean;
+  boostPads?: number[];
+}
+
+export interface BuilderEnvironmentConfig {
+  lightingPreset: BuilderLightingPreset;
+  biome: BuilderBiomePreset;
+  sunAzimuth: number;
+  sunElevation: number;
+  exposure: number;
+  fogDensity: number;
+  ambientBoost: number;
+  floodlightsOn: boolean;
+  showMountains?: boolean;
+  mountainAssetId?: string | null;
+  mountainScale?: number;
+  mountainDistance?: number;
+}
 
 export type ObstacleKind = 'barricade' | 'tire_stack' | 'cone_cluster';
 
@@ -38,8 +111,55 @@ export interface TrackPoint {
   z: number;
 }
 
+export interface ProjectGlbCatalogItem {
+  id: string;
+  name: string;
+  category: 'structures' | 'safety' | 'lighting' | 'scenery' | 'vehicles';
+  description: string;
+  fileName: string;
+  relativePath: string;
+  glbUrl: string;
+  optimizedUrl: string;
+  cdnUrl?: string;
+  sourceBytes: number;
+  optimizedBytes: number;
+  compressed: boolean;
+  defaultScale: number;
+  footprintRadius: number;
+}
+
+export type UserRole = 'guest' | 'racer' | 'track_creator' | 'lobby_host' | 'administrator';
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  name: string;
+  avatarUrl?: string | null;
+  role: Exclude<UserRole, 'guest'>;
+  emailVerified: boolean;
+  provider?: string;
+  carConfig?: VehicleConfig | null;
+}
+
+export interface AuthSessionResponse {
+  authenticated: boolean;
+  user: AuthUser | null;
+  role: UserRole;
+  supabaseConfigured: boolean;
+  csrfToken?: string;
+}
+
 export interface TrackDefinition {
   id: string;
+  mapCode?: string;
+  version?: number;
+  status?: 'published' | 'deleted';
+  updatedAt?: number;
+  creatorId?: string;
+  ownerId?: string;
+  isOwner?: boolean;
+  propCount?: number;
+  assetKey?: string;
   name: string;
   author: string;
   theme: TrackTheme;
@@ -47,12 +167,18 @@ export interface TrackDefinition {
   controlPoints: TrackPoint[];
   boostPads: number[]; // Normalized spline t values in [0, 1)
   obstacles?: ObstacleSpec[];
+  elevationScale?: number;
+  curbStyle?: CurbStyle;
+  builderTrack?: BuilderTrackConfig;
+  builderEnvironment?: BuilderEnvironmentConfig;
+  placedProps?: PublishedPlacedProp[];
   isBuiltIn?: boolean;
   createdAt: number;
 }
 
 export interface TrackSample {
   x: number;
+  y?: number;
   z: number;
   tx: number; // Unit forward tangent X
   tz: number; // Unit forward tangent Z
@@ -116,7 +242,7 @@ export interface HitEvent {
   x: number;
   z: number;
   intensity: number; // 0.5..1.5
-  kind?: 'ram' | 'obstacle' | 'cone';
+  kind?: 'ram' | 'obstacle' | 'cone' | 'prop';
   obstacleId?: string;
   timestamp: number;
 }
@@ -125,6 +251,8 @@ export type RoomStatus = 'waiting' | 'countdown' | 'racing' | 'finished';
 
 export interface RoomConfig {
   trackId: string;
+  trackVersion?: number;
+  trackMapCode?: string;
   laps: number;
   aiCount: number;
   weather?: WeatherPreset;
@@ -137,6 +265,7 @@ export interface RoomSnapshot {
   countdownSec: number;
   elapsedMs: number;
   config: RoomConfig;
+  pinnedTrack?: TrackDefinition;
   racers: RacerState[];
   inputAcks?: Record<string, number>;
   hitEvents: HitEvent[];
@@ -155,7 +284,8 @@ export type ClientMessage =
   | { type: 'race:input'; input: RaceInput; sequence: number };
 
 export type ServerMessage =
-  | { type: 'welcome'; playerId: string }
+  | { type: 'welcome'; playerId: string; authenticated?: boolean; role?: UserRole }
   | { type: 'room:joined'; room: RoomSnapshot; playerId: string }
   | { type: 'room:state'; room: RoomSnapshot }
-  | { type: 'room:error'; message: string };
+  | { type: 'room:error'; message: string }
+  | { type: 'auth:expired'; message: string };

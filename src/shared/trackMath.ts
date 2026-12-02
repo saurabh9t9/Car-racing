@@ -1,8 +1,12 @@
+import { clampNum, computeTrackElevation, getEmbankmentSkirtSpread } from './propColliders';
 import type { CompiledTrack, TrackDefinition, TrackPoint, TrackSample } from './types';
 
 export const STARTER_TRACKS: TrackDefinition[] = [
   {
     id: 'alpine-apex',
+    mapCode: 'TD-ALPINE',
+    version: 1,
+    status: 'published',
     name: 'Alpine Apex',
     author: 'Apex Works',
     theme: 'alpine',
@@ -35,6 +39,9 @@ export const STARTER_TRACKS: TrackDefinition[] = [
   },
   {
     id: 'canyon-switchback',
+    mapCode: 'TD-CANYON',
+    version: 1,
+    status: 'published',
     name: 'Canyon Switchback',
     author: 'Apex Works',
     theme: 'sunset',
@@ -64,6 +71,9 @@ export const STARTER_TRACKS: TrackDefinition[] = [
   },
   {
     id: 'midnight-marina',
+    mapCode: 'TD-MARINA',
+    version: 1,
+    status: 'published',
     name: 'Midnight Marina',
     author: 'Apex Works',
     theme: 'midnight',
@@ -91,6 +101,9 @@ export const STARTER_TRACKS: TrackDefinition[] = [
   },
   {
     id: 'pacific-coastline',
+    mapCode: 'TD-PACIFIC',
+    version: 1,
+    status: 'published',
     name: 'Pacific Coastline',
     author: 'Apex Works',
     theme: 'coastal',
@@ -122,6 +135,9 @@ export const STARTER_TRACKS: TrackDefinition[] = [
   },
   {
     id: 'sakura-pass',
+    mapCode: 'TD-SAKURA',
+    version: 1,
+    status: 'published',
     name: 'Sakura Mountain Pass',
     author: 'Apex Works',
     theme: 'sakura',
@@ -149,38 +165,6 @@ export const STARTER_TRACKS: TrackDefinition[] = [
     ],
     isBuiltIn: true,
     createdAt: 1700000004000,
-  },
-  {
-    id: 'apex-endurance',
-    name: 'Apex Endurance GP',
-    author: 'Apex Works',
-    theme: 'alpine',
-    roadWidth: 21,
-    controlPoints: [
-      { x: 0, z: -155 },
-      { x: 155, z: -150 },
-      { x: 195, z: -55 },
-      { x: 120, z: 0 },
-      { x: 185, z: 95 },
-      { x: 95, z: 165 },
-      { x: -15, z: 130 },
-      { x: -125, z: 155 },
-      { x: -185, z: 60 },
-      { x: -135, z: -25 },
-      { x: -175, z: -115 },
-      { x: -90, z: -155 },
-    ],
-    boostPads: [0.06, 0.31, 0.58, 0.85],
-    obstacles: [
-      { id: 'gp-obs-1', t: 0.15, lateral: 4.8, kind: 'barricade' },
-      { id: 'gp-obs-2', t: 0.25, lateral: -4.5, kind: 'cone_cluster' },
-      { id: 'gp-obs-3', t: 0.43, lateral: 4.4, kind: 'tire_stack' },
-      { id: 'gp-obs-4', t: 0.65, lateral: -4.6, kind: 'barricade' },
-      { id: 'gp-obs-5', t: 0.76, lateral: 1.5, kind: 'cone_cluster' },
-      { id: 'gp-obs-6', t: 0.91, lateral: -4.2, kind: 'tire_stack' },
-    ],
-    isBuiltIn: true,
-    createdAt: 1700000005000,
   },
 ];
 
@@ -255,7 +239,8 @@ export function compileTrack(def: TrackDefinition, targetSamples = 240): Compile
     });
   }
 
-  // Compute smooth tangents and right-hand normals
+  // Compute smooth tangents, elevation Y, and right-hand normals
+  const elevationScale = def.elevationScale ?? def.builderTrack?.elevationScale ?? 0;
   const samples: TrackSample[] = [];
   for (let k = 0; k < targetSamples; k++) {
     const prev = resampled[(k - 1 + targetSamples) % targetSamples];
@@ -266,23 +251,20 @@ export function compileTrack(def: TrackDefinition, targetSamples = 240): Compile
     const len = Math.hypot(tx, tz) || 1;
     tx /= len;
     tz /= len;
-    // Right-hand normal when looking down (+Y up, forward = (tx, tz)):
-    // Forward rotated -90deg around Y: (tz, -tx) or (-tz, tx).
-    // Let's make heading = atan2(tx, tz): forward = (sin(h), cos(h)).
-    // Right vector = (cos(h), -sin(h)) = (tz, -tx) when +Y is up? Wait:
-    // If forward = (0, 1) (+Z), right in Three.js (-X is right when looking +Z? No, +X is right when looking -Z, -X is right when looking +Z!).
-    // Right = forward x up = (tx, 0, tz) x (0, 1, 0) = (-tz, 0, tx).
     const nx = -tz;
     const nz = tx;
+    const t = k / targetSamples;
+    const y = computeTrackElevation(t, elevationScale);
     samples.push({
       x: curr.x,
+      y,
       z: curr.z,
       tx,
       tz,
       nx,
       nz,
-      t: k / targetSamples,
-      s: (k / targetSamples) * totalLength,
+      t,
+      s: t * totalLength,
     });
   }
 
@@ -307,6 +289,7 @@ export function sampleTrackAt(track: CompiledTrack, t: number): TrackSample {
 
   return {
     x: a.x + (b.x - a.x) * alpha,
+    y: (a.y ?? 0) + ((b.y ?? 0) - (a.y ?? 0)) * alpha,
     z: a.z + (b.z - a.z) * alpha,
     tx,
     tz,
@@ -315,6 +298,60 @@ export function sampleTrackAt(track: CompiledTrack, t: number): TrackSample {
     t: wrapped,
     s: wrapped * track.totalLength,
   };
+}
+
+/**
+ * Samples the continuous world surface height at (x, z) across road, curb,
+ * embankment shoulder, and flat ground terrain.
+ */
+export function sampleTrackSurfaceElevation(
+  x: number,
+  z: number,
+  track: CompiledTrack,
+  hintT?: number,
+): number {
+  const elevScale = track.def.elevationScale ?? track.def.builderTrack?.elevationScale ?? 0;
+  if (elevScale <= 0.05) return 0;
+
+  const proj = projectOntoTrack(x, z, track, hintT);
+  const roadY = proj.sample.y ?? 0;
+  const halfW = track.def.roadWidth * 0.5;
+  const curbW = track.def.curbStyle === 'none' ? 0 : 1.35;
+  const edgeW = halfW + curbW;
+  const absLat = Math.abs(proj.lateralOffset);
+
+  if (absLat <= edgeW) {
+    return roadY;
+  }
+
+  const skirtSpread = getEmbankmentSkirtSpread(roadY);
+  if (absLat <= edgeW + skirtSpread) {
+    const alpha = clampNum((absLat - edgeW) / skirtSpread, 0, 1);
+    return roadY * (1 - alpha);
+  }
+
+  return 0;
+}
+
+/**
+ * Computes longitudinal pitch angle (radians) along a racer's heading on an elevated road.
+ */
+export function getTrackSlopePitch(
+  x: number,
+  z: number,
+  heading: number,
+  track: CompiledTrack,
+  hintT?: number,
+): number {
+  const elevScale = track.def.elevationScale ?? track.def.builderTrack?.elevationScale ?? 0;
+  if (elevScale <= 0.05) return 0;
+
+  const fwdX = Math.sin(heading);
+  const fwdZ = Math.cos(heading);
+  const probe = 1.4;
+  const yFront = sampleTrackSurfaceElevation(x + fwdX * probe, z + fwdZ * probe, track, hintT);
+  const yRear = sampleTrackSurfaceElevation(x - fwdX * probe, z - fwdZ * probe, track, hintT);
+  return -Math.atan2(yFront - yRear, probe * 2);
 }
 
 export interface TrackProjection {
@@ -1002,4 +1039,58 @@ export function buildTrackCardMetrics(
   };
 }
 
+const MAP_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
+export function normalizeMapCode(raw: string): string {
+  const cleaned = raw.trim().toUpperCase().replace(/[^A-Z0-9-]/g, '');
+  if (!cleaned) return '';
+  if (cleaned.startsWith('TD-')) return cleaned;
+  const bare = cleaned.replace(/-/g, '');
+  if (bare.startsWith('TD') && bare.length >= 6) {
+    return `TD-${bare.slice(2)}`;
+  }
+  return `TD-${bare}`;
+}
+
+export function generateUniqueMapCode(existingCodes: Iterable<string>): string {
+  const taken = new Set<string>();
+  for (const code of existingCodes) {
+    if (code) taken.add(code.toUpperCase());
+  }
+  for (let attempt = 0; attempt < 64; attempt++) {
+    let suffix = '';
+    for (let i = 0; i < 6; i++) {
+      suffix += MAP_CODE_ALPHABET[Math.floor(Math.random() * MAP_CODE_ALPHABET.length)];
+    }
+    const candidate = `TD-${suffix}`;
+    if (!taken.has(candidate)) return candidate;
+  }
+  const fallback = Date.now().toString(36).toUpperCase().slice(-6).padStart(6, 'X');
+  return `TD-${fallback}`;
+}
+
+export function searchTracksByQuery(
+  tracks: TrackDefinition[],
+  query: string,
+): TrackDefinition[] {
+  const trimmed = query.trim().toLowerCase();
+  if (!trimmed) return tracks;
+  const normalizedCode = normalizeMapCode(query).toLowerCase();
+  const compact = trimmed.replace(/[^a-z0-9]/g, '');
+
+  return tracks.filter((track) => {
+    const name = track.name.toLowerCase();
+    const author = track.author.toLowerCase();
+    const id = track.id.toLowerCase();
+    const code = (track.mapCode ?? '').toLowerCase();
+    const codeCompact = code.replace(/[^a-z0-9]/g, '');
+    return (
+      name.includes(trimmed) ||
+      author.includes(trimmed) ||
+      id.includes(trimmed) ||
+      code.includes(trimmed) ||
+      (normalizedCode.length >= 4 && code === normalizedCode) ||
+      (compact.length >= 3 && codeCompact.includes(compact))
+    );
+  });
+}

@@ -1,13 +1,43 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { GarageModal } from './components/GarageModal';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { LoadingScreen } from './components/LoadingScreen';
-import { LobbyModal } from './components/LobbyModal';
-import { MapSelectModal } from './components/MapSelectModal';
-import { PauseModal, ResultsModal } from './components/PauseResultsModal';
-import { RaceHud, type VirtualControlKey } from './components/RaceHud';
-import { TitleSettingsModal } from './components/SettingsModal';
+import type { VirtualControlKey } from './components/RaceHud';
+import type { TitleSettingsSectionId } from './components/SettingsModal';
 import { TitleOverlay } from './components/TitleOverlay';
-import { TrackStudioModal } from './components/TrackStudioModal';
+import { useAuth } from './context/AuthContext';
+
+const LoginView = lazy(() =>
+  import('./components/auth/LoginView').then((m) => ({ default: m.LoginView })),
+);
+const PasswordResetView = lazy(() =>
+  import('./components/auth/PasswordResetView').then((m) => ({ default: m.PasswordResetView })),
+);
+const RegisterView = lazy(() =>
+  import('./components/auth/RegisterView').then((m) => ({ default: m.RegisterView })),
+);
+const GarageModal = lazy(() =>
+  import('./components/GarageModal').then((m) => ({ default: m.GarageModal })),
+);
+const LobbyModal = lazy(() =>
+  import('./components/LobbyModal').then((m) => ({ default: m.LobbyModal })),
+);
+const MapSelectModal = lazy(() =>
+  import('./components/MapSelectModal').then((m) => ({ default: m.MapSelectModal })),
+);
+const PauseModal = lazy(() =>
+  import('./components/PauseResultsModal').then((m) => ({ default: m.PauseModal })),
+);
+const ResultsModal = lazy(() =>
+  import('./components/PauseResultsModal').then((m) => ({ default: m.ResultsModal })),
+);
+const RaceHud = lazy(() =>
+  import('./components/RaceHud').then((m) => ({ default: m.RaceHud })),
+);
+const TitleSettingsModal = lazy(() =>
+  import('./components/SettingsModal').then((m) => ({ default: m.TitleSettingsModal })),
+);
+const TrackBuilderStudio = lazy(() =>
+  import('./trackBuilder/TrackBuilderStudio').then((m) => ({ default: m.TrackBuilderStudio })),
+);
 import { soundEngine } from './game/audio';
 import type { StartupLoadProgress } from './game/customModels';
 import { RaceEngine, type HudTelemetry } from './game/RaceEngine';
@@ -33,7 +63,11 @@ import type {
   VehicleConfig,
   WeatherPreset,
 } from './shared/types';
-import { getDefaultWeatherForTheme, isWeatherPreset } from './shared/weather';
+import {
+  getDefaultWeatherForTheme,
+  isWeatherPreset,
+  normalizeWeatherPreset,
+} from './shared/weather';
 
 type ActiveScreen = 'loading' | 'title' | 'map' | 'garage' | 'studio' | 'lobby' | 'playing' | 'paused' | 'gameover';
 
@@ -80,11 +114,23 @@ const INITIAL_HUD: HudTelemetry = {
 };
 
 export default function App() {
+  const {
+    user,
+    loading: authLoading,
+    isAuthenticated,
+    activeAuthView,
+    openAuthView,
+    handleSessionExpired,
+    updateProfile,
+  } = useAuth();
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<RaceEngine | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
 
   const [screen, setScreen] = useState<ActiveScreen>('loading');
+  const [resourcesReady, setResourcesReady] = useState(false);
+  const hasAutoOpenedAuthRef = useRef(false);
+  const hasSyncedCarRef = useRef<string | null>(null);
   const [loadProgress, setLoadProgress] = useState<StartupLoadProgress>({
     percent: 0,
   });
@@ -108,6 +154,9 @@ export default function App() {
   const [graphicsQuality, setGraphicsQuality] = useState<GraphicsQuality>(loadGraphicsQuality);
   const [hudSettingsOpen, setHudSettingsOpen] = useState<boolean>(false);
   const [titleSettingsOpen, setTitleSettingsOpen] = useState<boolean>(false);
+  const [titleSettingsSection, setTitleSettingsSection] = useState<TitleSettingsSectionId>('profile');
+  const [editingStudioTrack, setEditingStudioTrack] = useState<TrackDefinition | null>(null);
+  const [webglContextLost, setWebglContextLost] = useState<boolean>(false);
 
   // Multiplayer WebSocket state
   const [wsConnected, setWsConnected] = useState(false);
@@ -137,6 +186,10 @@ export default function App() {
   titleSettingsOpenRef.current = titleSettingsOpen;
   const hudSettingsOpenRef = useRef(hudSettingsOpen);
   hudSettingsOpenRef.current = hudSettingsOpen;
+  const activeAuthViewRef = useRef(activeAuthView);
+  activeAuthViewRef.current = activeAuthView;
+  const handleSessionExpiredRef = useRef(handleSessionExpired);
+  handleSessionExpiredRef.current = handleSessionExpired;
 
   const selectedTrack = tracks.find((t) => t.id === selectedTrackId) ?? tracks[0];
 
@@ -152,6 +205,10 @@ export default function App() {
   useEffect(() => {
     document.body.dataset.weather = weather;
   }, [weather]);
+
+  useEffect(() => {
+    engineRef.current?.setSuspended(screen === 'studio');
+  }, [screen]);
 
   // Persist car & callsign
   useEffect(() => {
@@ -181,43 +238,129 @@ export default function App() {
     }
   }, []);
 
+  const tracksFetchInFlightRef = useRef<Promise<void> | null>(null);
   const fetchTracks = useCallback(async () => {
-    try {
-      const res = await fetch('/api/tracks');
-      if (!res.ok) return;
-      const data = await res.json();
-      if (Array.isArray(data.tracks) && data.tracks.length > 0) {
-        setTracks(data.tracks);
-      }
-    } catch {
-      // fallback to starter tracks
+    if (tracksFetchInFlightRef.current) {
+      return tracksFetchInFlightRef.current;
     }
+    const work = (async () => {
+      try {
+        const res = await fetch('/api/tracks');
+        if (!res.ok) return;
+        const data = await res.json();
+        if (Array.isArray(data.tracks) && data.tracks.length > 0) {
+          setTracks(data.tracks);
+        }
+      } catch {
+        // fallback to starter tracks
+      } finally {
+        tracksFetchInFlightRef.current = null;
+      }
+    })();
+    tracksFetchInFlightRef.current = work;
+    return work;
   }, []);
+
+  // Adopt authenticated driver name & cloud vehicle config when user restores/logs in
+  useEffect(() => {
+    if (user?.name && (playerNameRef.current === 'Apex Driver' || playerNameRef.current.trim().length < 2)) {
+      setPlayerName(user.name.slice(0, 20));
+    }
+  }, [user?.name]);
+
+  useEffect(() => {
+    if (!user?.id) {
+      hasSyncedCarRef.current = null;
+      return;
+    }
+    if (user.carConfig && hasSyncedCarRef.current !== user.id) {
+      hasSyncedCarRef.current = user.id;
+      setCar(user.carConfig);
+      engineRef.current?.enterTitleMode(user.carConfig);
+    }
+  }, [user?.id, user?.carConfig]);
+
+  // Automatically open Sign In / Sign Up right after startup resources finish downloading
+  useEffect(() => {
+    if (!resourcesReady || authLoading || hasAutoOpenedAuthRef.current) return;
+    hasAutoOpenedAuthRef.current = true;
+    if (!isAuthenticated && !activeAuthViewRef.current) {
+      openAuthView('login', undefined, { preserveError: true });
+    }
+  }, [resourcesReady, authLoading, isAuthenticated, openAuthView]);
 
   // Fetch community tracks on mount
   useEffect(() => {
-    fetchTracks();
+    void fetchTracks();
   }, [fetchTracks]);
 
-  // Connect WebSocket once on mount with auto-reconnect
+  // Reset tracks and active scene cleanly when user permanently deletes their account
+  useEffect(() => {
+    const onAccountDeleted = () => {
+      setTitleSettingsOpen(false);
+      setHudSettingsOpen(false);
+      setEditingStudioTrack(null);
+      setRoom(null);
+      roomRef.current = null;
+      setScreen('title');
+
+      const currentTrack =
+        tracks.find((t) => t.id === selectedTrackIdRef.current) ?? STARTER_TRACKS[0];
+      if (!currentTrack?.isBuiltIn) {
+        const fallback = STARTER_TRACKS[0];
+        setSelectedTrackId(fallback.id);
+        const nextWeather = weatherLockedRef.current
+          ? weatherRef.current
+          : getDefaultWeatherForTheme(fallback.theme);
+        if (!weatherLockedRef.current) setWeather(nextWeather);
+        engineRef.current?.loadTrack(fallback, nextWeather);
+        engineRef.current?.enterTitleMode(carRef.current);
+      } else {
+        engineRef.current?.enterTitleMode(carRef.current);
+      }
+      void fetchTracks();
+    };
+
+    window.addEventListener('turbo-drifter:account-deleted', onAccountDeleted);
+    return () => window.removeEventListener('turbo-drifter:account-deleted', onAccountDeleted);
+  }, [fetchTracks, tracks]);
+
+  // Connect WebSocket once on mount and rebind smoothly whenever authenticated user changes
+  const authIdentityKey = user?.id ?? 'guest';
   useEffect(() => {
     let closedByUnmount = false;
     let reconnectTimer: number | null = null;
+    let reconnectDelayMs = 1800;
 
     const connect = () => {
       if (closedByUnmount) return;
+      if (reconnectTimer !== null) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      const existing = wsRef.current;
+      if (existing && (existing.readyState === WebSocket.OPEN || existing.readyState === WebSocket.CONNECTING)) {
+        return;
+      }
+
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const ws = new WebSocket(`${proto}//${window.location.host}/ws`);
       wsRef.current = ws;
 
       ws.onopen = () => {
+        reconnectDelayMs = 1800;
         setWsConnected(true);
       };
 
       ws.onclose = () => {
+        if (wsRef.current === ws) {
+          wsRef.current = null;
+        }
         setWsConnected(false);
         if (!closedByUnmount) {
-          reconnectTimer = window.setTimeout(connect, 1800);
+          const delay = reconnectDelayMs;
+          reconnectDelayMs = Math.min(reconnectDelayMs * 2, 30_000);
+          reconnectTimer = window.setTimeout(connect, delay);
         }
       };
 
@@ -231,6 +374,9 @@ export default function App() {
 
         if (msg.type === 'welcome') {
           setPlayerId(msg.playerId);
+        } else if (msg.type === 'auth:expired') {
+          setLobbyError(msg.message);
+          handleSessionExpiredRef.current(msg.message);
         } else if (msg.type === 'room:error') {
           setLobbyError(msg.message);
         } else if (msg.type === 'room:joined') {
@@ -259,10 +405,10 @@ export default function App() {
             (!prevRoom || prevRoom.status === 'waiting')
           ) {
             const trackDef =
-              tracksRef.current.find((t) => t.id === msg.room.config.trackId) ?? STARTER_TRACKS[0];
-            const roomWeather = isWeatherPreset(msg.room.config.weather)
-              ? msg.room.config.weather
-              : getDefaultWeatherForTheme(trackDef.theme);
+              msg.room.pinnedTrack ??
+              tracksRef.current.find((t) => t.id === msg.room.config.trackId) ??
+              STARTER_TRACKS[0];
+            const roomWeather = normalizeWeatherPreset(msg.room.config.weather, trackDef.theme);
             setSelectedTrackId(trackDef.id);
             setWeather(roomWeather);
             setIsOnlineRace(true);
@@ -296,7 +442,7 @@ export default function App() {
       if (reconnectTimer) clearTimeout(reconnectTimer);
       wsRef.current?.close();
     };
-  }, [fetchTracks]);
+  }, [fetchTracks, authIdentityKey]);
 
   const startSoloRace = useCallback(
     (trackToUse?: TrackDefinition) => {
@@ -341,6 +487,9 @@ export default function App() {
       (perf: PerformanceTelemetrySnapshot) => {
         setPerfTelemetry(perf);
       },
+      (lost: boolean) => {
+        setWebglContextLost(lost);
+      },
     );
     engineRef.current = engine;
 
@@ -359,8 +508,11 @@ export default function App() {
         if (cancelled) return;
         if (autostart) {
           const paramWeather = params.get('weather');
-          const startWeather = isWeatherPreset(paramWeather) ? paramWeather : weatherRef.current;
-          if (isWeatherPreset(paramWeather)) {
+          const hasValidParam = isWeatherPreset(paramWeather) || paramWeather === 'night';
+          const startWeather = hasValidParam
+            ? normalizeWeatherPreset(paramWeather, STARTER_TRACKS[0].theme)
+            : weatherRef.current;
+          if (hasValidParam) {
             weatherLockedRef.current = true;
             setWeather(startWeather);
           }
@@ -376,6 +528,7 @@ export default function App() {
           );
         } else {
           setScreen('title');
+          setResourcesReady(true);
         }
       }, 220);
     });
@@ -393,6 +546,10 @@ export default function App() {
       const tag = (e.target as HTMLElement | null)?.tagName;
       const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
       if (typing) return;
+
+      if (activeAuthViewRef.current) {
+        return;
+      }
 
       if (screenRef.current === 'title' && titleSettingsOpenRef.current) {
         if (e.code === 'Escape') {
@@ -510,6 +667,9 @@ export default function App() {
     if (room) {
       sendWs({ type: 'room:update_car', name: playerName, car: nextCar });
     }
+    if (isAuthenticated) {
+      void updateProfile({ carConfig: nextCar });
+    }
   };
 
   const handleExitToTitle = () => {
@@ -535,6 +695,29 @@ export default function App() {
 
       {screen === 'loading' && <LoadingScreen progress={loadProgress} />}
 
+      {webglContextLost && (
+        <div
+          role="alert"
+          className="fixed inset-0 z-[120] flex items-center justify-center bg-[#0b0e14]/90 backdrop-blur-md p-6"
+        >
+          <div className="max-w-md w-full rounded-xl border border-amber-400/35 bg-[#121722] p-6 text-center shadow-2xl">
+            <h2 className="font-display text-lg font-bold tracking-wider uppercase text-amber-300 mb-2">
+              3D Graphics Context Paused
+            </h2>
+            <p className="text-sm text-slate-300 mb-5">
+              Your device GPU reset the WebGL context. Waiting to restore automatically — or reload to resume immediately.
+            </p>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="px-5 py-2.5 rounded-lg bg-[#e83820] hover:bg-[#ff462d] text-white text-xs font-bold uppercase tracking-wider transition-colors cursor-pointer"
+            >
+              Reload Renderer
+            </button>
+          </div>
+        </div>
+      )}
+
       {screen === 'title' && (
         <TitleOverlay
           onQuickRace={() => {
@@ -558,173 +741,252 @@ export default function App() {
           }}
           onOpenStudio={() => {
             setTitleSettingsOpen(false);
+            setEditingStudioTrack(null);
             setScreen('studio');
           }}
-          onOpenSettings={() => setTitleSettingsOpen(true)}
+          onOpenSettings={() => {
+            setTitleSettingsSection('profile');
+            setTitleSettingsOpen(true);
+          }}
+          onOpenProfile={() => {
+            setTitleSettingsSection('profile');
+            setTitleSettingsOpen(true);
+          }}
           muted={muted}
           onToggleMute={handleToggleMute}
           fps={perfTelemetry.fps}
         />
       )}
 
-      {screen === 'title' && titleSettingsOpen && (
-        <TitleSettingsModal
-          graphicsQuality={graphicsQuality}
-          onChangeGraphicsQuality={handleChangeGraphicsQuality}
-          volume={volume}
-          audioMix={audioMix}
-          muted={muted}
-          onChangeVolume={handleChangeVolume}
-          onChangeChannelVolume={handleChangeChannelVolume}
-          onToggleMute={handleToggleMute}
-          perfTelemetry={perfTelemetry}
-          onClose={() => setTitleSettingsOpen(false)}
-        />
-      )}
+      <Suspense fallback={null}>
+        {screen === 'title' && titleSettingsOpen && (
+          <TitleSettingsModal
+            initialSection={titleSettingsSection}
+            isAuthenticated={isAuthenticated}
+            onOpenLogin={() => {
+              setTitleSettingsOpen(false);
+              openAuthView('login');
+            }}
+            playerName={playerName}
+            onChangePlayerName={(name) => {
+              setPlayerName(name);
+              if (room) sendWs({ type: 'room:update_car', name, car });
+            }}
+            graphicsQuality={graphicsQuality}
+            onChangeGraphicsQuality={handleChangeGraphicsQuality}
+            volume={volume}
+            audioMix={audioMix}
+            muted={muted}
+            onChangeVolume={handleChangeVolume}
+            onChangeChannelVolume={handleChangeChannelVolume}
+            onToggleMute={handleToggleMute}
+            perfTelemetry={perfTelemetry}
+            onModifyPublishedTrack={(trackToEdit) => {
+              setTitleSettingsOpen(false);
+              setEditingStudioTrack(trackToEdit);
+              setScreen('studio');
+            }}
+            onDeletePublishedTrack={(deletedId) => {
+              setTracks((prev) => prev.filter((t) => t.id !== deletedId));
+              if (selectedTrackIdRef.current === deletedId) {
+                const fallback = STARTER_TRACKS[0];
+                setSelectedTrackId(fallback.id);
+                const nextWeather = weatherLockedRef.current
+                  ? weatherRef.current
+                  : getDefaultWeatherForTheme(fallback.theme);
+                if (!weatherLockedRef.current) setWeather(nextWeather);
+                engineRef.current?.loadTrack(fallback, nextWeather);
+                engineRef.current?.enterTitleMode(carRef.current);
+              }
+              void fetchTracks();
+            }}
+            onClose={() => setTitleSettingsOpen(false)}
+          />
+        )}
 
-      {screen === 'map' && (
-        <MapSelectModal
-          tracks={tracks}
-          selectedTrackId={selectedTrackId}
-          onSelectTrack={handleSelectTrack}
-          weather={weather}
-          onSelectWeather={handleSelectWeather}
-          onClose={() => setScreen('title')}
-        />
-      )}
+        {screen === 'map' && (
+          <MapSelectModal
+            tracks={tracks}
+            selectedTrackId={selectedTrackId}
+            onSelectTrack={handleSelectTrack}
+            weather={weather}
+            onSelectWeather={handleSelectWeather}
+            onClose={() => setScreen('title')}
+          />
+        )}
 
-      {screen === 'garage' && (
-        <GarageModal
-          car={car}
-          playerName={playerName}
-          modelLoading={modelLoading}
-          thumbnails={carThumbnails}
-          onChangeName={(name) => {
-            setPlayerName(name);
-            engineRef.current?.setGarageDriverName(name);
-            if (room) sendWs({ type: 'room:update_car', name, car });
-          }}
-          onChangeCar={handleChangeCar}
-          onStatsBoundsChange={(rightPx) => {
-            engineRef.current?.setGarageStatsRightPx(rightPx);
-          }}
-          onClose={() => {
-            engineRef.current?.stopGarageThumbnailGeneration();
-            setScreen('title');
-            engineRef.current?.enterTitleMode(car);
-          }}
-        />
-      )}
+        {screen === 'garage' && (
+          <GarageModal
+            car={car}
+            playerName={playerName}
+            modelLoading={modelLoading}
+            thumbnails={carThumbnails}
+            onChangeName={(name) => {
+              setPlayerName(name);
+              engineRef.current?.setGarageDriverName(name);
+              if (room) sendWs({ type: 'room:update_car', name, car });
+            }}
+            onChangeCar={handleChangeCar}
+            onStatsBoundsChange={(rightPx) => {
+              engineRef.current?.setGarageStatsRightPx(rightPx);
+            }}
+            onClose={() => {
+              engineRef.current?.stopGarageThumbnailGeneration();
+              setScreen('title');
+              engineRef.current?.enterTitleMode(car);
+            }}
+          />
+        )}
 
-      {screen === 'studio' && (
-        <TrackStudioModal
-          authorName={playerName}
-          onTrackPublished={(newTrack) => {
-            const nextWeather = weatherLockedRef.current
-              ? weather
-              : getDefaultWeatherForTheme(newTrack.theme);
-            if (!weatherLockedRef.current) {
-              setWeather(nextWeather);
+        {screen === 'studio' && (
+          <TrackBuilderStudio
+            key={editingStudioTrack?.id ?? 'new-studio'}
+            authorName={user?.name || playerName}
+            isAuthenticated={isAuthenticated}
+            onRequireAuth={() =>
+              openAuthView(
+                'login',
+                'Sign in to publish your circuit globally and receive a permanent Map Code.',
+              )
             }
-            setTracks((prev) => [newTrack, ...prev]);
-            setSelectedTrackId(newTrack.id);
-            setScreen('title');
-            engineRef.current?.loadTrack(newTrack, nextWeather);
-            engineRef.current?.enterTitleMode(car);
-          }}
-          onClose={() => setScreen('title')}
-        />
-      )}
+            editingTrack={editingStudioTrack}
+            onTrackPublished={(newTrack) => {
+              const nextWeather = weatherLockedRef.current
+                ? weather
+                : getDefaultWeatherForTheme(newTrack.theme);
+              if (!weatherLockedRef.current) {
+                setWeather(nextWeather);
+              }
+              setTracks((prev) => [newTrack, ...prev.filter((t) => t.id !== newTrack.id)]);
+              setSelectedTrackId(newTrack.id);
+              setEditingStudioTrack(null);
+              setScreen('title');
+              engineRef.current?.loadTrack(newTrack, nextWeather);
+              engineRef.current?.enterTitleMode(car);
+              void fetchTracks();
+            }}
+            onTrackUpdated={(updatedTrack) => {
+              const nextWeather = weatherLockedRef.current
+                ? weather
+                : getDefaultWeatherForTheme(updatedTrack.theme);
+              if (!weatherLockedRef.current) {
+                setWeather(nextWeather);
+              }
+              setTracks((prev) => {
+                const exists = prev.some((t) => t.id === updatedTrack.id);
+                return exists
+                  ? prev.map((t) => (t.id === updatedTrack.id ? updatedTrack : t))
+                  : [updatedTrack, ...prev];
+              });
+              setSelectedTrackId(updatedTrack.id);
+              setEditingStudioTrack(null);
+              setScreen('title');
+              engineRef.current?.loadTrack(updatedTrack, nextWeather);
+              engineRef.current?.enterTitleMode(car);
+              void fetchTracks();
+            }}
+            onClose={() => {
+              setEditingStudioTrack(null);
+              setScreen('title');
+            }}
+          />
+        )}
 
-      {screen === 'lobby' && (
-        <LobbyModal
-          room={room}
-          playerId={playerId}
-          playerName={playerName}
-          tracks={tracks}
-          error={lobbyError}
-          connected={wsConnected}
-          onChangeName={(name) => {
-            setPlayerName(name);
-            if (room) sendWs({ type: 'room:update_car', name, car });
-          }}
-          onCreateRoom={() => {
-            setLobbyError(null);
-            sendWs({
-              type: 'room:create',
-              name: playerName,
-              car,
-              trackId: selectedTrackId,
-              weather,
-            });
-          }}
-          onJoinRoom={(code) => {
-            setLobbyError(null);
-            sendWs({ type: 'room:join', code, name: playerName, car });
-          }}
-          onLeaveRoom={() => {
-            sendWs({ type: 'room:leave' });
-            setRoom(null);
-            roomRef.current = null;
-          }}
-          onUpdateConfig={(patch) => sendWs({ type: 'room:update_config', config: patch })}
-          onToggleReady={(ready) => sendWs({ type: 'room:ready', ready })}
-          onStartRace={() => sendWs({ type: 'room:start' })}
-          onClose={() => setScreen('title')}
-        />
-      )}
+        {screen === 'lobby' && (
+          <LobbyModal
+            room={room}
+            playerId={playerId}
+            playerName={playerName}
+            tracks={tracks}
+            error={lobbyError}
+            connected={wsConnected}
+            onChangeName={(name) => {
+              setPlayerName(name);
+              if (room) sendWs({ type: 'room:update_car', name, car });
+            }}
+            onCreateRoom={() => {
+              setLobbyError(null);
+              sendWs({
+                type: 'room:create',
+                name: playerName,
+                car,
+                trackId: selectedTrackId,
+                weather,
+              });
+            }}
+            onJoinRoom={(code) => {
+              setLobbyError(null);
+              sendWs({ type: 'room:join', code, name: playerName, car });
+            }}
+            onLeaveRoom={() => {
+              sendWs({ type: 'room:leave' });
+              setRoom(null);
+              roomRef.current = null;
+            }}
+            onUpdateConfig={(patch) => sendWs({ type: 'room:update_config', config: patch })}
+            onToggleReady={(ready) => sendWs({ type: 'room:ready', ready })}
+            onStartRace={() => sendWs({ type: 'room:start' })}
+            onClose={() => setScreen('title')}
+          />
+        )}
 
-      {(screen === 'playing' || screen === 'paused') && (
-        <RaceHud
-          hud={hud}
-          track={selectedTrack}
-          fps={perfTelemetry.fps}
-          perfTelemetry={perfTelemetry}
-          graphicsQuality={graphicsQuality}
-          volume={volume}
-          audioMix={audioMix}
-          muted={muted}
-          hudSettings={hudSettings}
-          settingsOpen={hudSettingsOpen}
-          onChangeGraphicsQuality={handleChangeGraphicsQuality}
-          onChangeVolume={handleChangeVolume}
-          onChangeChannelVolume={handleChangeChannelVolume}
-          onChangeHudSettings={setHudSettings}
-          onToggleSettings={handleToggleHudSettings}
-          onToggleMute={handleToggleMute}
-          onPause={() => {
-            setHudSettingsOpen(false);
-            setScreen('paused');
-            engineRef.current?.setPaused(true);
-          }}
-          onMobileDash={(dir) => engineRef.current?.triggerMobileDash(dir)}
-          onVirtualControl={handleVirtualControl}
-        />
-      )}
+        {(screen === 'playing' || screen === 'paused') && (
+          <RaceHud
+            hud={hud}
+            track={selectedTrack}
+            fps={perfTelemetry.fps}
+            perfTelemetry={perfTelemetry}
+            graphicsQuality={graphicsQuality}
+            volume={volume}
+            audioMix={audioMix}
+            muted={muted}
+            hudSettings={hudSettings}
+            settingsOpen={hudSettingsOpen}
+            onChangeGraphicsQuality={handleChangeGraphicsQuality}
+            onChangeVolume={handleChangeVolume}
+            onChangeChannelVolume={handleChangeChannelVolume}
+            onChangeHudSettings={setHudSettings}
+            onToggleSettings={handleToggleHudSettings}
+            onToggleMute={handleToggleMute}
+            onPause={() => {
+              setHudSettingsOpen(false);
+              setScreen('paused');
+              engineRef.current?.setPaused(true);
+            }}
+            onMobileDash={(dir) => engineRef.current?.triggerMobileDash(dir)}
+            onVirtualControl={handleVirtualControl}
+          />
+        )}
 
-      {screen === 'paused' && (
-        <PauseModal
-          isOnline={isOnlineRace}
-          onResume={() => {
-            setScreen('playing');
-            engineRef.current?.setPaused(false);
-          }}
-          onRestart={() => startSoloRace()}
-          onExitToTitle={handleExitToTitle}
-        />
-      )}
+        {screen === 'paused' && (
+          <PauseModal
+            isOnline={isOnlineRace}
+            onResume={() => {
+              setScreen('playing');
+              engineRef.current?.setPaused(false);
+            }}
+            onRestart={() => startSoloRace()}
+            onExitToTitle={handleExitToTitle}
+          />
+        )}
 
-      {screen === 'gameover' && (
-        <ResultsModal
-          standings={hud.standings}
-          localId={isOnlineRace && playerId ? playerId : 'player'}
-          isOnline={isOnlineRace}
-          isHost={Boolean(room && playerId && room.hostId === playerId)}
-          onPlayAgain={() => startSoloRace()}
-          onReturnToLobby={() => sendWs({ type: 'room:rematch' })}
-          onExitToTitle={handleExitToTitle}
-        />
-      )}
+        {screen === 'gameover' && (
+          <ResultsModal
+            standings={hud.standings}
+            localId={isOnlineRace && playerId ? playerId : 'player'}
+            isOnline={isOnlineRace}
+            isHost={Boolean(room && playerId && room.hostId === playerId)}
+            onPlayAgain={() => startSoloRace()}
+            onReturnToLobby={() => sendWs({ type: 'room:rematch' })}
+            onExitToTitle={handleExitToTitle}
+          />
+        )}
+
+        {activeAuthView === 'login' && <LoginView />}
+        {activeAuthView === 'register' && <RegisterView />}
+        {activeAuthView === 'forgot-password' && <PasswordResetView mode="forgot" />}
+        {activeAuthView === 'reset-password' && <PasswordResetView mode="reset" />}
+      </Suspense>
     </div>
   );
 }

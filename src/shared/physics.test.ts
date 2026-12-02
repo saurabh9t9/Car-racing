@@ -7,9 +7,11 @@ import {
   computeTrackTurnSignage,
   FREEHAND_WORLD_SPAN,
   generateAutoSketchLoop,
+  getTrackSlopePitch,
   MIN_TRACK_LENGTH,
   projectOntoTrack,
   sampleTrackAt,
+  sampleTrackSurfaceElevation,
   STARTER_TRACKS,
 } from './trackMath';
 import {
@@ -21,14 +23,16 @@ import {
   getEffectiveStats,
   reconcileRacerFromServer,
   resolveObstacleCollisions,
+  resolvePlacedPropCollisions,
   resolveVehicleCollisions,
   stepVehicle,
   updateStandings,
 } from './physics';
+import { buildWorldOBBs } from './propColliders';
 
 test('starter tracks compile cleanly with uniform arc-length samples and turn signage', () => {
-  assert.equal(STARTER_TRACKS.length, 6);
-  const longTrackIds = new Set(['pacific-coastline', 'sakura-pass', 'apex-endurance']);
+  assert.equal(STARTER_TRACKS.length, 5);
+  const longTrackIds = new Set(['pacific-coastline', 'sakura-pass']);
   for (const def of STARTER_TRACKS) {
     const compiled = compileTrack(def, 200);
     assert.equal(compiled.samples.length, 200);
@@ -672,6 +676,16 @@ test('adaptive graphics scaler guards 60+ FPS via fast downgrade, resolution sca
   res = stepAdaptiveQualityState(state, 62, now, 'HIGH');
   assert.equal(res.changed, true);
   assert.equal(res.state.resolutionScale, RESOLUTION_SCALE_STEPS[1]);
+  state = res.state;
+
+  // Standard 60Hz vsync (~59.5 FPS) also qualifies for recovery upward across 4 windows
+  now = 23000;
+  for (let i = 0; i < 4; i++) {
+    res = stepAdaptiveQualityState(state, 59.5, now, 'HIGH');
+    state = res.state;
+    now += 1000;
+  }
+  assert.equal(state.resolutionScale, RESOLUTION_SCALE_STEPS[2]);
 
   // Pixel ratio helper clamps software GL to 1 and scales DPR cleanly
   assert.equal(computeEffectivePixelRatio(2, 1.5, 0.75, true), 1);
@@ -863,5 +877,184 @@ test('resolveEnvMaterialFlags promotes BLEND foliage textures to crisp alphaTest
   assert.equal(bark.vertexColors, true);
 });
 
+test('compileTrack computes smooth elevation hills, embankment skirt taper, and longitudinal slope pitch', () => {
+  const flat = STARTER_TRACKS[0];
+  const elevatedDef = {
+    ...flat,
+    id: 'elevated-test',
+    elevationScale: 6.0,
+    curbStyle: 'blue-white' as const,
+  };
+  const compiled = compileTrack(elevatedDef, 240);
+  const heights = compiled.samples.map((s) => s.y ?? 0);
+  const maxY = Math.max(...heights);
+  assert.ok(maxY > 3.5, `expected elevated hill peak > 3.5m, got ${maxY}`);
 
+  // Pick a sample on a hill
+  const peakIdx = heights.indexOf(maxY);
+  const peakSample = compiled.samples[peakIdx];
+  const halfW = elevatedDef.roadWidth * 0.5;
+  const roadSurfaceY = sampleTrackSurfaceElevation(peakSample.x, peakSample.z, compiled);
+  assert.ok(Math.abs(roadSurfaceY - maxY) < 0.08);
+
+  // Outside curb on the embankment skirt should smoothly slope down below roadSurfaceY toward 0
+  const skirtX = peakSample.x + peakSample.nx * (halfW + 3.0);
+  const skirtZ = peakSample.z + peakSample.nz * (halfW + 3.0);
+  const skirtY = sampleTrackSurfaceElevation(skirtX, skirtZ, compiled);
+  assert.ok(skirtY > 0 && skirtY < roadSurfaceY, `expected mid-skirt Y between 0 and ${roadSurfaceY}, got ${skirtY}`);
+
+  // Far off-track ground stays at 0
+  const farX = peakSample.x + peakSample.nx * (halfW + 35);
+  const farZ = peakSample.z + peakSample.nz * (halfW + 35);
+  assert.equal(sampleTrackSurfaceElevation(farX, farZ, compiled), 0);
+
+  // Slope pitch on non-zero gradient should be non-zero along track heading
+  const midIdx = compiled.samples.findIndex((s, i) => {
+    const next = compiled.samples[(i + 1) % compiled.samples.length];
+    return Math.abs((next.y ?? 0) - (s.y ?? 0)) > 0.08;
+  });
+  assert.ok(midIdx >= 0);
+  const slopeSample = compiled.samples[midIdx];
+  const heading = Math.atan2(slopeSample.tx, slopeSample.tz);
+  const pitch = getTrackSlopePitch(slopeSample.x, slopeSample.z, heading, compiled);
+  assert.ok(Math.abs(pitch) > 0.005, `expected non-zero slope pitch, got ${pitch}`);
+});
+
+test('resolvePlacedPropCollisions blocks ground-level placed props and lets cars pass under overhead arches', () => {
+  const track = compileTrack(STARTER_TRACKS[0], 180);
+  const s = sampleTrackAt(track, 0.25);
+  const heading = Math.atan2(s.tx, s.tz);
+
+  // Ground-level tire wall directly on track
+  const groundWallBoxes = buildWorldOBBs(
+    'prop-wall',
+    [{ offsetX: 0, offsetZ: 0, halfW: 2.0, halfD: 0.9, minY: 0, maxY: 2.0 }],
+    [s.x, 0, s.z],
+    heading,
+    [1, 1, 1],
+  );
+  // Overhead arch beam spanning above road at y=[4.5, 6.5]
+  const archSpanBoxes = buildWorldOBBs(
+    'prop-arch',
+    [{ offsetX: 0, offsetZ: 0, halfW: 9.0, halfD: 1.0, minY: 4.5, maxY: 6.5 }],
+    [s.x, 0, s.z],
+    heading,
+    [1, 1, 1],
+  );
+
+  const [racer] = createGridRacers(
+    [{ id: 'p1', name: 'Tester', isBot: false, car: DEFAULT_CAR_CONFIG }],
+    track,
+  );
+  racer.x = s.x - s.tx * 0.6;
+  racer.z = s.z - s.tz * 0.6;
+  racer.heading = heading;
+  racer.vx = s.tx * 22;
+  racer.vz = s.tz * 22;
+  racer.trackT = s.t;
+
+  // Overhead span alone should produce zero hits & keep forward velocity untouched
+  const archHits = resolvePlacedPropCollisions([racer], archSpanBoxes, track, 1000);
+  assert.equal(archHits.length, 0);
+  assert.ok(Math.hypot(racer.vx, racer.vz) > 21.9);
+
+  // Ground-level prop should push car back, invert/damp normal velocity, and emit a prop hit event
+  const wallHits = resolvePlacedPropCollisions([racer], groundWallBoxes, track, 1016);
+  assert.equal(wallHits.length, 1);
+  assert.equal(wallHits[0].kind, 'prop');
+  const postVn = racer.vx * s.tx + racer.vz * s.tz;
+  assert.ok(postVn < 0, `expected car to bounce backward off ground prop, got postVn=${postVn}`);
+});
+
+test('normalizeMapCode, generateUniqueMapCode, and searchTracksByQuery work cleanly', async () => {
+  const { generateUniqueMapCode, normalizeMapCode, searchTracksByQuery } = await import('./trackMath');
+
+  assert.equal(normalizeMapCode('td-ab12cd'), 'TD-AB12CD');
+  assert.equal(normalizeMapCode(' ab12cd '), 'TD-AB12CD');
+  assert.equal(normalizeMapCode('TD_ALPINE'), 'TD-ALPINE');
+
+  const existing = new Set(['TD-ALPINE', 'TD-CANYON']);
+  const generated = generateUniqueMapCode(existing);
+  assert.match(generated, /^TD-[A-Z0-9]{6}$/);
+  assert.equal(existing.has(generated), false);
+
+  const byCode = searchTracksByQuery(STARTER_TRACKS, 'TD-MARINA');
+  assert.equal(byCode.length, 1);
+  assert.equal(byCode[0].id, 'midnight-marina');
+
+  const byName = searchTracksByQuery(STARTER_TRACKS, 'sakura');
+  assert.equal(byName.length, 1);
+  assert.equal(byName[0].id, 'sakura-pass');
+
+  assert.equal(searchTracksByQuery(STARTER_TRACKS, '').length, STARTER_TRACKS.length);
+});
+
+test('Track Studio boost pad helpers resolve defaults, preserve explicit empty lists, and find largest gaps', async () => {
+  const {
+    DEFAULT_STUDIO_BOOST_PADS,
+    MAX_STUDIO_BOOST_PADS,
+    computeEvenBoostPads,
+    computeNextBoostPadT,
+    normalizeBoostPadT,
+    resolveTrackBoostPads,
+  } = await import('../trackBuilder/utils/spline');
+
+  // Undefined boostPads falls back to the 3 default studio boost pads
+  assert.deepEqual(resolveTrackBoostPads({ boostPads: undefined }), DEFAULT_STUDIO_BOOST_PADS);
+  // Explicit empty array stays empty (user removed all boosts)
+  assert.deepEqual(resolveTrackBoostPads({ boostPads: [] }), []);
+  // Normalization clamps to [0.02, 0.98], sorts, and enforces MAX_STUDIO_BOOST_PADS
+  assert.equal(normalizeBoostPadT(-0.5), 0.02);
+  assert.equal(normalizeBoostPadT(1.4), 0.98);
+  assert.equal(
+    resolveTrackBoostPads({ boostPads: [0.9, 0.1, 0.5, 0.2, 0.3, 0.4, 0.6, 0.7, 0.8] }).length,
+    MAX_STUDIO_BOOST_PADS,
+  );
+
+  // Gap placement chooses middle of largest open segment on closed track
+  assert.equal(computeNextBoostPadT([]), 0.25);
+  const nextPad = computeNextBoostPadT([0.1, 0.2]);
+  assert.ok(nextPad !== null && nextPad > 0.35 && nextPad < 0.9, `expected midpoint in large wrap gap, got ${nextPad}`);
+
+  // Even spacing returns requested clamped count in (0, 1)
+  const even3 = computeEvenBoostPads(3);
+  assert.equal(even3.length, 3);
+  assert.ok(even3[0] < even3[1] && even3[1] < even3[2]);
+});
+
+test('computeChaseCameraFraming matches close foreground car framing on landscape and avoids clipping on portrait', async () => {
+  const { computeChaseCameraFraming, projectPointInChaseCam } = await import('./chaseCamera');
+
+  // Desktop / 3:2 & 16:9 landscape framing
+  for (const aspect of [1.48, 16 / 9, 844 / 390]) {
+    const framing = computeChaseCameraFraming(aspect, 0, false);
+    const leftEdge = projectPointInChaseCam(-1.04, 0.55, -2.3, aspect, framing);
+    const rightEdge = projectPointInChaseCam(1.04, 0.55, -2.3, aspect, framing);
+    const bumperBottom = projectPointInChaseCam(0, 0.12, -2.3, aspect, framing);
+    const roofTop = projectPointInChaseCam(0, 1.32, -0.35, aspect, framing);
+
+    const widthFraction = rightEdge.u - leftEdge.u;
+    assert.ok(
+      widthFraction >= 0.24 && widthFraction <= 0.42,
+      `aspect=${aspect.toFixed(2)}: expected close foreground width fraction in [0.24, 0.42], got ${widthFraction.toFixed(3)}`,
+    );
+    assert.ok(
+      roofTop.v >= 0.5 && roofTop.v <= 0.6,
+      `aspect=${aspect.toFixed(2)}: expected roof near vertical center [0.50, 0.60], got ${roofTop.v.toFixed(3)}`,
+    );
+    assert.ok(
+      bumperBottom.v >= 0.88 && bumperBottom.v <= 0.97,
+      `aspect=${aspect.toFixed(2)}: expected rear bumper near bottom [0.88, 0.97], got ${bumperBottom.v.toFixed(3)}`,
+    );
+  }
+
+  // Narrow portrait mobile (e.g., 390x844) must never clip car sides and stays above bottom touch controls
+  const portraitAspect = 390 / 844;
+  const portraitFraming = computeChaseCameraFraming(portraitAspect, 0.5, false);
+  const pLeft = projectPointInChaseCam(-1.04, 0.55, -2.3, portraitAspect, portraitFraming);
+  const pRight = projectPointInChaseCam(1.04, 0.55, -2.3, portraitAspect, portraitFraming);
+  const pBumper = projectPointInChaseCam(0, 0.12, -2.3, portraitAspect, portraitFraming);
+  assert.ok(pLeft.u > 0.1 && pRight.u < 0.9, `portrait car must stay inside [0.10, 0.90], got [${pLeft.u.toFixed(3)}, ${pRight.u.toFixed(3)}]`);
+  assert.ok(pBumper.v < 0.84, `portrait rear bumper must clear bottom touch controls (< 0.84), got ${pBumper.v.toFixed(3)}`);
+});
 

@@ -28,7 +28,7 @@ export const GRAPHICS_PROFILES: Record<GraphicsLevel, GraphicsProfile> = {
     particleCount: 95,
   },
   HIGH: {
-    pixelRatioCap: 1.15,
+    pixelRatioCap: 1.25,
     shadowMapSize: 512,
     shadows: true,
     sceneryDistance: 175,
@@ -60,7 +60,7 @@ export const GRAPHICS_QUALITY_SPECS: readonly GraphicsQualitySpec[] = [
   {
     id: 'AUTO',
     label: 'Auto',
-    resolution: 'Adaptive 0.75–1.15x',
+    resolution: 'Adaptive 0.75–1.25x',
     shadows: 'Dynamic (Off–512px)',
     scenery: '95–175m LOD',
     opponents: '80–140m',
@@ -127,8 +127,8 @@ export function stepAdaptiveQualityState(
   now: number,
   maxAutoLevel: GraphicsLevel = 'HIGH',
 ): { state: AdaptiveQualityState; changed: boolean } {
-  const isLow = fps < 58;
-  const isHigh = fps >= 61;
+  const isLow = fps < 55;
+  const isHigh = fps >= 59;
 
   const lowFpsWindows = isLow ? state.lowFpsWindows + 1 : 0;
   const highFpsWindows = isHigh ? state.highFpsWindows + 1 : 0;

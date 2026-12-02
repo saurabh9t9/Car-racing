@@ -56,7 +56,7 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
   const isHost = room && playerId ? room.hostId === playerId : false;
   const localRacer = room && playerId ? room.racers.find((r) => r.id === playerId) : undefined;
   const selectedTrack = room
-    ? tracks.find((t) => t.id === room.config.trackId) ?? tracks[0]
+    ? room.pinnedTrack ?? tracks.find((t) => t.id === room.config.trackId) ?? tracks[0]
     : tracks[0];
 
   const trackPreview = useMemo(
@@ -254,12 +254,20 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                   </div>
                 )}
                 <div className="flex-1 min-w-0">
-                  <label
-                    htmlFor="room-track-select"
-                    className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400 mb-0.5"
-                  >
-                    Circuit
-                  </label>
+                  <div className="flex items-center justify-between gap-1.5 mb-0.5">
+                    <label
+                      htmlFor="room-track-select"
+                      className="block text-[10px] font-semibold uppercase tracking-wider text-slate-400"
+                    >
+                      Circuit
+                    </label>
+                    {selectedTrack && (
+                      <span className="font-mono-num text-[9.5px] font-bold text-orange-300 truncate">
+                        {room.config.trackMapCode ?? selectedTrack.mapCode} · v
+                        {room.config.trackVersion ?? selectedTrack.version ?? 1}
+                      </span>
+                    )}
+                  </div>
                   <select
                     id="room-track-select"
                     disabled={!isHost}
@@ -269,7 +277,7 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                   >
                     {tracks.map((t) => (
                       <option key={t.id} value={t.id}>
-                        {t.name} · {t.isBuiltIn ? 'Official' : `by ${t.author}`}
+                        {t.name} ({t.mapCode}) · {t.isBuiltIn ? 'Official' : `by ${t.author}`}
                       </option>
                     ))}
                   </select>

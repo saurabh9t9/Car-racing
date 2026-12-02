@@ -1,16 +1,18 @@
 import * as THREE from 'three';
+import { getEmbankmentSkirtSpread } from '../shared/propColliders';
 import {
   DEFAULT_SAKURA_FOOTPRINTS,
   generateSakuraSceneryPlacements,
   type PropFootprint,
   type SakuraModelKey,
 } from '../shared/sceneryPlacement';
-import { computeTrackTurnSignage, sampleTrackAt } from '../shared/trackMath';
+import { computeTrackTurnSignage, sampleTrackAt, sampleTrackSurfaceElevation } from '../shared/trackMath';
 import type { CompiledTrack, ObstacleKind, TrackTheme, WeatherPreset } from '../shared/types';
 import {
   resolveEnvironmentLighting,
   type EnvironmentLightingProfile,
 } from '../shared/weather';
+import { glbFactory } from '../trackBuilder/engine/glbFactory';
 import { getCachedCustomEnv } from './customModels';
 import {
   cloneEnvAssetGroup,
@@ -191,11 +193,12 @@ function buildRibbonGeometry(
     const rz = s.z + s.nz * rightOffset;
 
     const base = i * 6;
+    const sy = s.y ?? 0;
     positions[base] = lx;
-    positions[base + 1] = yHeight;
+    positions[base + 1] = yHeight + sy;
     positions[base + 2] = lz;
     positions[base + 3] = rx;
-    positions[base + 4] = yHeight;
+    positions[base + 4] = yHeight + sy;
     positions[base + 5] = rz;
 
     normals[base] = 0;
@@ -252,11 +255,12 @@ function buildBarrierWallGeometry(
     const wz = s.z + s.nz * offset;
 
     const base = i * 6;
+    const sy = s.y ?? 0;
     positions[base] = wx;
-    positions[base + 1] = yBottom;
+    positions[base + 1] = yBottom + sy;
     positions[base + 2] = wz;
     positions[base + 3] = wx;
-    positions[base + 4] = yTop;
+    positions[base + 4] = yTop + sy;
     positions[base + 5] = wz;
 
     normals[base] = s.nx * faceOutwardSign;
@@ -290,6 +294,73 @@ function buildBarrierWallGeometry(
   geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
   geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
   geo.setIndex(indices);
+  return geo;
+}
+
+function buildEmbankmentSkirtGeometry(
+  track: CompiledTrack,
+  innerEdgeWidth: number,
+  sideSign: -1 | 1,
+): THREE.BufferGeometry {
+  const samples = track.samples;
+  const n = samples.length;
+  const positions = new Float32Array((n + 1) * 2 * 3);
+  const uvs = new Float32Array((n + 1) * 2 * 2);
+  const indices: number[] = [];
+
+  for (let i = 0; i <= n; i++) {
+    const s = samples[i % n];
+    const dist = i === n ? track.totalLength : s.s;
+    const v = dist * 0.08;
+    const roadY = s.y ?? 0;
+    const spread = getEmbankmentSkirtSpread(roadY);
+
+    const innerOff = sideSign * innerEdgeWidth;
+    const outerOff = sideSign * (innerEdgeWidth + spread);
+
+    const ix = s.x + s.nx * innerOff;
+    const iz = s.z + s.nz * innerOff;
+    const ox = s.x + s.nx * outerOff;
+    const oz = s.z + s.nz * outerOff;
+
+    const base = i * 6;
+    const uvBase = i * 4;
+    if (sideSign < 0) {
+      // Left side: outerOffset < innerOffset so triangle winding (a,b,c, b,d,c) faces upward
+      positions[base] = ox;
+      positions[base + 1] = -0.05;
+      positions[base + 2] = oz;
+      positions[base + 3] = ix;
+      positions[base + 4] = roadY + 0.015;
+      positions[base + 5] = iz;
+    } else {
+      positions[base] = ix;
+      positions[base + 1] = roadY + 0.015;
+      positions[base + 2] = iz;
+      positions[base + 3] = ox;
+      positions[base + 4] = -0.05;
+      positions[base + 5] = oz;
+    }
+
+    uvs[uvBase] = 0;
+    uvs[uvBase + 1] = v;
+    uvs[uvBase + 2] = 1;
+    uvs[uvBase + 3] = v;
+
+    if (i < n) {
+      const a = i * 2;
+      const b = a + 1;
+      const c = a + 2;
+      const d = a + 3;
+      indices.push(a, b, c, b, d, c);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
   return geo;
 }
 
@@ -487,6 +558,7 @@ function buildObstacleMesh(
 
 interface SceneryPlacement {
   x: number;
+  y?: number;
   z: number;
   scale: number;
   rotY: number;
@@ -583,7 +655,7 @@ function addInstancedGlbProps(
 
       for (let i = 0; i < bucket.placements.length; i++) {
         const pl = bucket.placements[i];
-        dummy.position.set(pl.x, 0, pl.z);
+        dummy.position.set(pl.x, pl.y ?? 0, pl.z);
         dummy.rotation.set(0, pl.rotY, 0);
         dummy.scale.setScalar(pl.scale);
         dummy.updateMatrix();
@@ -614,8 +686,11 @@ export function buildTrackScene(
   weather: WeatherPreset = track.def.theme === 'midnight' ? 'night' : 'sunny',
 ): BuiltTrackScene {
   const group = new THREE.Group();
+  let disposed = false;
   const palette = resolveEnvironmentLighting(track.def.theme, weather);
   const halfW = track.def.roadWidth * 0.5;
+  const elevScale = track.def.elevationScale ?? track.def.builderTrack?.elevationScale ?? 0;
+  const curbStyle = track.def.curbStyle ?? track.def.builderTrack?.curbStyle ?? 'red-white';
   const obstacleMeshes = new Map<string, THREE.Group>();
   const sceneryLodChunks: SceneryLodChunk[] = [];
   group.userData.sceneryLodChunks = sceneryLodChunks;
@@ -700,21 +775,45 @@ export function buildTrackScene(
   const centerLineGeo = buildRibbonGeometry(track, -0.14, 0.14, 0.038, 0.09);
   group.add(new THREE.Mesh(centerLineGeo, centerLineMat));
 
-  // 3. Painted Apex Curbs on both shoulders (y = 0.05)
-  const curbTex = createCurbTexture(palette.curbPrimary, palette.curbSecondary, maxAnisotropy);
-  const curbMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    map: curbTex,
-    roughness: 0.65,
-    metalness: 0.08,
-  });
-  const leftCurbGeo = buildRibbonGeometry(track, -halfW - 1.35, -halfW + 0.05, 0.05, 0.22);
-  const rightCurbGeo = buildRibbonGeometry(track, halfW - 0.05, halfW + 1.35, 0.05, 0.22);
-  const leftCurb = new THREE.Mesh(leftCurbGeo, curbMat);
-  const rightCurb = new THREE.Mesh(rightCurbGeo, curbMat);
-  leftCurb.receiveShadow = true;
-  rightCurb.receiveShadow = true;
-  group.add(leftCurb, rightCurb);
+  // 3. Painted Apex Curbs on both shoulders (y = 0.05) + Optional Embankment Skirts
+  const curbColors: [string, string] =
+    curbStyle === 'blue-white'
+      ? ['#2563eb', '#f8fafc']
+      : curbStyle === 'yellow-black'
+        ? ['#eab308', '#1e293b']
+        : [palette.curbPrimary, palette.curbSecondary];
+  const curbTex = createCurbTexture(curbColors[0], curbColors[1], maxAnisotropy);
+  if (curbStyle !== 'none') {
+    const curbMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: curbTex,
+      roughness: 0.65,
+      metalness: 0.08,
+    });
+    const leftCurbGeo = buildRibbonGeometry(track, -halfW - 1.35, -halfW + 0.05, 0.05, 0.22);
+    const rightCurbGeo = buildRibbonGeometry(track, halfW - 0.05, halfW + 1.35, 0.05, 0.22);
+    const leftCurb = new THREE.Mesh(leftCurbGeo, curbMat);
+    const rightCurb = new THREE.Mesh(rightCurbGeo, curbMat);
+    leftCurb.receiveShadow = true;
+    rightCurb.receiveShadow = true;
+    group.add(leftCurb, rightCurb);
+  }
+
+  if (elevScale > 0.05) {
+    const skirtMat = new THREE.MeshStandardMaterial({
+      color: palette.terrainColor,
+      map: terrainTex,
+      roughness: 0.92,
+      metalness: 0.02,
+    });
+    skirtMat.userData.sharedEnvTex = true;
+    const innerEdge = halfW + (curbStyle === 'none' ? 0.05 : 1.35);
+    const leftSkirt = new THREE.Mesh(buildEmbankmentSkirtGeometry(track, innerEdge, -1), skirtMat);
+    const rightSkirt = new THREE.Mesh(buildEmbankmentSkirtGeometry(track, innerEdge, 1), skirtMat);
+    leftSkirt.receiveShadow = true;
+    rightSkirt.receiveShadow = true;
+    group.add(leftSkirt, rightSkirt);
+  }
 
   // 4. Continuous Concrete & Armco Guardrail Barriers along outer boundaries
   const barrierOffset = halfW + 4.35;
@@ -749,15 +848,16 @@ export function buildTrackScene(
   for (let i = 0; i < postCount; i++) {
     const s = track.samples[Math.floor((i / postCount) * track.samples.length)];
     const yaw = Math.atan2(s.tx, s.tz);
+    const sy = s.y ?? 0;
     for (const side of [-1, 1]) {
       const offset = side * (barrierOffset + 0.12);
-      dummy.position.set(s.x + s.nx * offset, 0.66, s.z + s.nz * offset);
+      dummy.position.set(s.x + s.nx * offset, 0.66 + sy, s.z + s.nz * offset);
       dummy.rotation.set(0, yaw, 0);
       dummy.scale.set(1, 1, 1);
       dummy.updateMatrix();
       posts.setMatrixAt(bIdx, dummy.matrix);
 
-      dummy.position.set(s.x + s.nx * (side * (barrierOffset - 0.05)), 1.24, s.z + s.nz * (side * (barrierOffset - 0.05)));
+      dummy.position.set(s.x + s.nx * (side * (barrierOffset - 0.05)), 1.24 + sy, s.z + s.nz * (side * (barrierOffset - 0.05)));
       dummy.updateMatrix();
       caps.setMatrixAt(bIdx, dummy.matrix);
       colorHelper.setHex(i % 2 === 0 ? 0xf8fafc : 0xff4d2e);
@@ -790,7 +890,8 @@ export function buildTrackScene(
   );
   checkerStrip.rotation.x = -Math.PI * 0.5;
   checkerStrip.rotation.z = startAngle;
-  checkerStrip.position.set(startSample.x, 0.07, startSample.z);
+  const startY = startSample.y ?? 0;
+  checkerStrip.position.set(startSample.x, startY + 0.07, startSample.z);
   checkerStrip.receiveShadow = true;
   group.add(checkerStrip);
 
@@ -800,14 +901,14 @@ export function buildTrackScene(
     const desiredSpan = track.def.roadWidth + 7.2;
     const xScale = desiredSpan / Math.max(gantryAsset.size.x, 1);
     gantryModel.scale.set(xScale, 1.0, 1.15);
-    gantryModel.position.set(startSample.x, 0, startSample.z);
+    gantryModel.position.set(startSample.x, startY, startSample.z);
     gantryModel.rotation.y = startAngle;
     group.add(gantryModel);
   } else {
     // Graceful minimal fallback only before preload completes
     const steelMat = new THREE.MeshStandardMaterial({ color: 0x2a313d, metalness: 0.72, roughness: 0.32 });
     const gantry = new THREE.Group();
-    gantry.position.set(startSample.x, 0, startSample.z);
+    gantry.position.set(startSample.x, startY, startSample.z);
     gantry.rotation.y = startAngle;
     const span = track.def.roadWidth + 4.4;
     for (const sx of [-span * 0.5, span * 0.5]) {
@@ -839,9 +940,12 @@ export function buildTrackScene(
       list = [];
       tracksideBatches.set(modelId, list);
     }
+    const px = s.x + s.nx * lateralOffset;
+    const pz = s.z + s.nz * lateralOffset;
     list.push({
-      x: s.x + s.nx * lateralOffset,
-      z: s.z + s.nz * lateralOffset,
+      x: px,
+      y: sampleTrackSurfaceElevation(px, pz, track, t),
+      z: pz,
       scale,
       rotY: yaw + inwardRot + extraYaw,
     });
@@ -878,9 +982,12 @@ export function buildTrackScene(
     const side = i % 2 === 0 ? 1 : -1;
     const yaw = Math.atan2(s.tx, s.tz) + (side >= 0 ? Math.PI * 0.5 : -Math.PI * 0.5);
     const lat = side * (halfW + 5.9);
+    const px = s.x + s.nx * lat;
+    const pz = s.z + s.nz * lat;
     lightPostPlacements.push({
-      x: s.x + s.nx * lat,
-      z: s.z + s.nz * lat,
+      x: px,
+      y: sampleTrackSurfaceElevation(px, pz, track, t),
+      z: pz,
       scale: 1,
       rotY: yaw,
     });
@@ -903,13 +1010,19 @@ export function buildTrackScene(
 
     track.def.boostPads.forEach((padT, idx) => {
       const ps = sampleTrackAt(track, padT);
-      dummy.position.set(ps.x, 0.055, ps.z);
-      dummy.rotation.set(0, Math.atan2(ps.tx, ps.tz), 0);
+      const sPrev = sampleTrackAt(track, padT - 0.004);
+      const sNext = sampleTrackAt(track, padT + 0.004);
+      const ds = Math.max(0.5, track.totalLength * 0.008);
+      const pitch = elevScale > 0.05 ? -Math.atan2((sNext.y ?? 0) - (sPrev.y ?? 0), ds) : 0;
+      dummy.position.set(ps.x, (ps.y ?? 0) + 0.055, ps.z);
+      dummy.rotation.order = 'YXZ';
+      dummy.rotation.set(pitch, Math.atan2(ps.tx, ps.tz), 0);
       dummy.scale.set(1, 1, 1);
       dummy.updateMatrix();
       framesInst.setMatrixAt(idx, dummy.matrix);
       coresInst.setMatrixAt(idx, dummy.matrix);
     });
+    dummy.rotation.order = 'XYZ';
     framesInst.instanceMatrix.needsUpdate = true;
     coresInst.instanceMatrix.needsUpdate = true;
     framesInst.computeBoundingSphere();
@@ -920,9 +1033,14 @@ export function buildTrackScene(
   // 7. Interactive Track Obstacles (Real .GLB Barricades & Pylons + Tire Stacks)
   for (const obs of track.def.obstacles ?? []) {
     const s = sampleTrackAt(track, obs.t);
+    const sPrev = sampleTrackAt(track, obs.t - 0.004);
+    const sNext = sampleTrackAt(track, obs.t + 0.004);
+    const ds = Math.max(0.5, track.totalLength * 0.008);
+    const pitch = elevScale > 0.05 ? -Math.atan2((sNext.y ?? 0) - (sPrev.y ?? 0), ds) : 0;
     const mesh = buildObstacleMesh(obs.kind, concreteTex);
-    mesh.position.set(s.x + s.nx * obs.lateral, 0, s.z + s.nz * obs.lateral);
-    mesh.rotation.y = Math.atan2(s.tx, s.tz);
+    mesh.position.set(s.x + s.nx * obs.lateral, s.y ?? 0, s.z + s.nz * obs.lateral);
+    mesh.rotation.order = 'YXZ';
+    mesh.rotation.set(pitch, Math.atan2(s.tx, s.tz), 0);
     group.add(mesh);
     obstacleMeshes.set(obs.id, mesh);
   }
@@ -1002,9 +1120,23 @@ export function buildTrackScene(
         }
       }
 
-      const safeDist = halfW + 17.5;
+      const safeDist = halfW + 17.5 + (elevScale > 0.05 ? getEmbankmentSkirtSpread(elevScale) : 0);
 
       if (minDistSq < safeDist * safeDist) continue;
+
+      const customProps = track.def.placedProps;
+      if (customProps && customProps.length > 0) {
+        let tooCloseToProp = false;
+        for (const cp of customProps) {
+          const pdx = px - cp.position[0];
+          const pdz = pz - cp.position[2];
+          if (pdx * pdx + pdz * pdz < 14 * 14) {
+            tooCloseToProp = true;
+            break;
+          }
+        }
+        if (tooCloseToProp) continue;
+      }
 
       placements.push({
         x: px,
@@ -1308,8 +1440,8 @@ export function buildTrackScene(
   const signDummy = new THREE.Object3D();
   const postOffsetObj = new THREE.Object3D();
 
-  const pushPostAt = (x: number, z: number, yaw: number, localX: number) => {
-    signDummy.position.set(x, 0, z);
+  const pushPostAt = (x: number, y: number, z: number, yaw: number, localX: number) => {
+    signDummy.position.set(x, y, z);
     signDummy.rotation.set(0, yaw, 0);
     signDummy.scale.set(1, 1, 1);
     signDummy.updateMatrix();
@@ -1331,9 +1463,10 @@ export function buildTrackScene(
     const chevronGeo = new THREE.BoxGeometry(2.9, 1.15, 0.12);
     const chevronInst = new THREE.InstancedMesh(chevronGeo, chevronMat, signage.apexChevrons.length);
     signage.apexChevrons.forEach((c, idx) => {
-      pushPostAt(c.x, c.z, c.yaw, -0.95);
-      pushPostAt(c.x, c.z, c.yaw, 0.95);
-      signDummy.position.set(c.x, 1.55, c.z);
+      const sy = sampleTrackSurfaceElevation(c.x, c.z, track, c.t);
+      pushPostAt(c.x, sy, c.z, c.yaw, -0.95);
+      pushPostAt(c.x, sy, c.z, c.yaw, 0.95);
+      signDummy.position.set(c.x, sy + 1.55, c.z);
       signDummy.rotation.set(0, c.yaw, 0);
       signDummy.scale.set(1, 1, 1);
       signDummy.updateMatrix();
@@ -1357,7 +1490,8 @@ export function buildTrackScene(
       '50': [],
     };
     for (const b of signage.brakingBoards) {
-      pushPostAt(b.x, b.z, b.yaw, 0);
+      const sy = sampleTrackSurfaceElevation(b.x, b.z, track);
+      pushPostAt(b.x, sy, b.z, b.yaw, 0);
       groupedBoards[b.distanceLabel].push(b);
     }
     for (const label of ['150', '100', '50'] as const) {
@@ -1365,7 +1499,8 @@ export function buildTrackScene(
       if (list.length === 0) continue;
       const inst = new THREE.InstancedMesh(boardGeo, boardMats[label], list.length);
       list.forEach((b, idx) => {
-        signDummy.position.set(b.x, 1.85, b.z);
+        const sy = sampleTrackSurfaceElevation(b.x, b.z, track);
+        signDummy.position.set(b.x, sy + 1.85, b.z);
         signDummy.rotation.set(0, b.yaw, 0);
         signDummy.scale.set(1, 1, 1);
         signDummy.updateMatrix();
@@ -1390,7 +1525,99 @@ export function buildTrackScene(
     signPostMat.dispose();
   }
 
+  // 10. Custom Track-Builder Placed 3D GLB Props (grouped & GPU-instanced when repeated)
+  const placedProps = track.def.placedProps ?? [];
+  if (placedProps.length > 0) {
+    const propsGroup = new THREE.Group();
+    propsGroup.name = 'custom-placed-props';
+    group.add(propsGroup);
+    void glbFactory.initialize().then(async () => {
+      if (disposed) return;
+
+      const byAsset = new Map<string, typeof placedProps>();
+      for (const prop of placedProps) {
+        const list = byAsset.get(prop.assetId);
+        if (list) list.push(prop);
+        else byAsset.set(prop.assetId, [prop]);
+      }
+
+      const propDummy = new THREE.Object3D();
+      const combinedMat = new THREE.Matrix4();
+
+      for (const [assetId, instances] of byAsset.entries()) {
+        if (disposed) return;
+        const template = await glbFactory.instantiateAsset(assetId);
+        if (!template || disposed) continue;
+
+        template.updateMatrixWorld(true);
+        const meshParts: Array<{ mesh: THREE.Mesh; localMatrix: THREE.Matrix4 }> = [];
+        let canInstance = instances.length > 1;
+        template.traverse((child) => {
+          if ((child as THREE.Mesh).isMesh) {
+            const m = child as THREE.Mesh;
+            if (Array.isArray(m.material) || !m.geometry || !m.material) {
+              canInstance = false;
+            }
+            meshParts.push({ mesh: m, localMatrix: m.matrixWorld.clone() });
+          }
+        });
+
+        if (canInstance && meshParts.length > 0) {
+          for (const part of meshParts) {
+            const mat = part.mesh.material as THREE.Material;
+            part.mesh.geometry.userData.sharedEnvGeo = true;
+            mat.userData.sharedEnvMat = true;
+            const inst = new THREE.InstancedMesh(part.mesh.geometry, mat, instances.length);
+            inst.castShadow = true;
+            inst.receiveShadow = true;
+            inst.userData.sharedEnvGeo = true;
+
+            for (let idx = 0; idx < instances.length; idx++) {
+              const p = instances[idx];
+              propDummy.position.set(p.position[0], p.position[1], p.position[2]);
+              propDummy.rotation.set(p.rotation[0], p.rotation[1], p.rotation[2]);
+              propDummy.scale.set(p.scale[0], p.scale[1], p.scale[2]);
+              propDummy.updateMatrix();
+              combinedMat.multiplyMatrices(propDummy.matrix, part.localMatrix);
+              inst.setMatrixAt(idx, combinedMat);
+            }
+            inst.instanceMatrix.needsUpdate = true;
+            inst.computeBoundingSphere();
+            propsGroup.add(inst);
+          }
+          continue;
+        }
+
+        for (let idx = 0; idx < instances.length; idx++) {
+          const prop = instances[idx];
+          const obj = idx === 0 ? template : await glbFactory.instantiateAsset(assetId);
+          if (!obj) continue;
+          obj.position.set(prop.position[0], prop.position[1], prop.position[2]);
+          obj.rotation.set(prop.rotation[0], prop.rotation[1], prop.rotation[2]);
+          obj.scale.set(prop.scale[0], prop.scale[1], prop.scale[2]);
+          obj.traverse((child) => {
+            const m = child as THREE.Mesh;
+            if (m.isMesh) {
+              m.castShadow = true;
+              m.receiveShadow = true;
+              m.userData.sharedEnvGeo = true;
+              if (Array.isArray(m.material)) {
+                m.material.forEach((mt) => {
+                  if (mt) mt.userData.sharedEnvMat = true;
+                });
+              } else if (m.material) {
+                m.material.userData.sharedEnvMat = true;
+              }
+            }
+          });
+          propsGroup.add(obj);
+        }
+      }
+    });
+  }
+
   const dispose = () => {
+    disposed = true;
     group.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh || (obj as THREE.InstancedMesh).isInstancedMesh || (obj as THREE.Points).isPoints) {
         const m = obj as THREE.Mesh;

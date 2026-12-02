@@ -9,6 +9,7 @@ import Users from 'lucide-react/dist/esm/icons/users.js';
 import Volume2 from 'lucide-react/dist/esm/icons/volume-2.js';
 import VolumeX from 'lucide-react/dist/esm/icons/volume-x.js';
 import { formatFpsDisplay } from '../shared/perfTelemetry';
+import { AccountMenu } from './auth/AccountMenu';
 
 interface TitleOverlayProps {
   onQuickRace: () => void;
@@ -17,6 +18,7 @@ interface TitleOverlayProps {
   onOpenMap: () => void;
   onOpenStudio: () => void;
   onOpenSettings: () => void;
+  onOpenProfile: () => void;
   muted: boolean;
   onToggleMute: () => void;
   fps: number;
@@ -29,6 +31,7 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   onOpenMap,
   onOpenStudio,
   onOpenSettings,
+  onOpenProfile,
   muted,
   onToggleMute,
   fps,
@@ -59,8 +62,10 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
         }}
       />
 
-      {/* Top-Right Settings, Mute & FPS Readout */}
+      {/* Top-Right Account, Settings, Mute & FPS Readout */}
       <div className="pointer-events-auto fixed top-[max(0.75rem,calc(var(--safe-top)+0.4rem))] right-[max(0.75rem,calc(var(--safe-right)+0.55rem))] sm:top-6 sm:right-8 z-30 flex items-center gap-1.5 sm:gap-2">
+        <AccountMenu onOpenProfile={onOpenProfile} />
+
         <button
           type="button"
           tabIndex={-1}

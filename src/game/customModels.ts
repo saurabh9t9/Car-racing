@@ -4,8 +4,13 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { CAR_MODELS, DEFAULT_MODEL_ID, getCarModelSpec } from '../shared/carCatalog';
-import { isValidGlbBuffer } from '../shared/glbValidation';
 import type { TrackTheme } from '../shared/types';
+import {
+  ensurePersistentStorage,
+  fetchModelBufferCached,
+  getMeasuredNetworkMbps,
+  purgeLegacyModelCaches,
+} from './assetCache';
 import { getEnvironmentPreloadStepCount, preloadEnvironmentAssets } from './envAssets';
 import {
   isBackgroundStreamingPaused,
@@ -53,42 +58,6 @@ const DB_NAME = 'slipstream_custom_models_v1';
 const DB_VERSION = 6;
 const STORE_NAME = 'assets';
 const FLEET_STORE_NAME = 'fleet_models';
-const MODEL_CACHE_NAME = 'turbo-drifter-models-v7';
-const LEGACY_CACHE_NAMES = [
-  'turbo-drifter-models-v1',
-  'turbo-drifter-models-v2',
-  'turbo-drifter-models-v3',
-  'turbo-drifter-models-v4',
-  'turbo-drifter-models-v5',
-  'turbo-drifter-models-v6',
-];
-
-let legacyCachesPurged = false;
-function purgeLegacyModelCaches(): void {
-  if (legacyCachesPurged || typeof caches === 'undefined') return;
-  legacyCachesPurged = true;
-  for (const name of LEGACY_CACHE_NAMES) {
-    void caches.delete(name).catch(() => {
-      // ignore
-    });
-  }
-}
-
-let persistentStorageRequested = false;
-function ensurePersistentStorage(): void {
-  if (persistentStorageRequested) return;
-  persistentStorageRequested = true;
-  try {
-    const storage = typeof navigator !== 'undefined' ? navigator.storage : undefined;
-    if (storage && typeof storage.persist === 'function') {
-      void storage.persist().catch(() => {
-        // ignore if browser denies or doesn't support persist()
-      });
-    }
-  } catch {
-    // ignore
-  }
-}
 
 let cachedCarProto: THREE.Group | null = null;
 let cachedCarName: string | null = null;
@@ -101,19 +70,10 @@ const pendingModelLoads = new Map<string, Promise<THREE.Group | null>>();
 const pendingProgressListeners = new Map<string, Set<(ratio: number) => void>>();
 
 let sharedLoader: GLTFLoader | null = null;
-let measuredNetworkMbps: number | null = null;
 
 function getNavigatorConnection(): NetworkInfoLike | undefined {
   if (typeof navigator === 'undefined') return undefined;
   return (navigator as Navigator & { connection?: NetworkInfoLike }).connection;
-}
-
-function recordThroughputSample(bytes: number, elapsedMs: number): void {
-  if (bytes < 40_000 || elapsedMs < 12) return;
-  const mbps = (bytes * 8) / (elapsedMs * 1000);
-  if (!Number.isFinite(mbps) || mbps <= 0) return;
-  measuredNetworkMbps =
-    measuredNetworkMbps === null ? mbps : measuredNetworkMbps * 0.4 + mbps * 0.6;
 }
 
 export function getNetworkProfile(): NetworkProfile {
@@ -121,12 +81,13 @@ export function getNetworkProfile(): NetworkProfile {
   const saveData = Boolean(conn?.saveData);
   const eff = conn?.effectiveType;
   const downlink = typeof conn?.downlink === 'number' ? conn.downlink : null;
+  const measured = getMeasuredNetworkMbps();
 
   if (saveData || eff === 'slow-2g' || eff === '2g' || eff === '3g') {
-    return { tier: 'slow', saveData, measuredMbps: measuredNetworkMbps ?? downlink };
+    return { tier: 'slow', saveData, measuredMbps: measured ?? downlink };
   }
 
-  const effectiveMbps = measuredNetworkMbps ?? downlink;
+  const effectiveMbps = measured ?? downlink;
   if (effectiveMbps !== null) {
     if (effectiveMbps < 2.5) return { tier: 'slow', saveData, measuredMbps: effectiveMbps };
     if (effectiveMbps < 6.5) return { tier: 'medium', saveData, measuredMbps: effectiveMbps };
@@ -141,224 +102,22 @@ function getSharedLoader(): GLTFLoader {
     const loader = new GLTFLoader();
     loader.setMeshoptDecoder(MeshoptDecoder);
     const draco = new DRACOLoader();
-    draco.setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.5.6/');
+    draco.setDecoderPath('/draco/');
     loader.setDRACOLoader(draco);
     sharedLoader = loader;
   }
   return sharedLoader;
 }
 
-async function deleteFleetModelFromIdb(url: string): Promise<void> {
-  try {
-    const db = await openDb();
-    await new Promise<void>((resolve) => {
-      const tx = db.transaction(FLEET_STORE_NAME, 'readwrite');
-      tx.objectStore(FLEET_STORE_NAME).delete(url);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-    });
-  } catch {
-    // ignore
-  }
-}
-
-async function readFleetModelFromIdb(url: string): Promise<ArrayBuffer | null> {
-  try {
-    const db = await openDb();
-    const buf = await new Promise<ArrayBuffer | null>((resolve) => {
-      const tx = db.transaction(FLEET_STORE_NAME, 'readonly');
-      const req = tx.objectStore(FLEET_STORE_NAME).get(url);
-      req.onsuccess = () => {
-        const record = req.result as { url: string; buffer?: ArrayBuffer } | undefined;
-        resolve(record?.buffer instanceof ArrayBuffer ? record.buffer : null);
-      };
-      req.onerror = () => resolve(null);
-    });
-    if (buf && !isValidGlbBuffer(buf)) {
-      await deleteFleetModelFromIdb(url);
-      return null;
-    }
-    return buf;
-  } catch {
-    return null;
-  }
-}
-
-function saveFleetModelToIdb(url: string, buffer: ArrayBuffer): Promise<void> {
-  if (!isValidGlbBuffer(buffer)) return Promise.resolve();
-  ensurePersistentStorage();
-  return openDb()
-    .then(
-      (db) =>
-        new Promise<void>((resolve, reject) => {
-          const tx = db.transaction(FLEET_STORE_NAME, 'readwrite');
-          tx.objectStore(FLEET_STORE_NAME).put({
-            url,
-            buffer: buffer.slice(0),
-            savedAt: Date.now(),
-          });
-          tx.oncomplete = () => resolve();
-          tx.onerror = () => reject(tx.error);
-        }),
-    )
-    .catch(() => {
-      // ignore IndexedDB write errors (e.g., private browsing)
-    });
-}
-
-function saveFleetModelToCacheStorage(url: string, buffer: ArrayBuffer): Promise<void> {
-  if (!isValidGlbBuffer(buffer) || typeof caches === 'undefined') return Promise.resolve();
-  return caches
-    .open(MODEL_CACHE_NAME)
-    .then((cache) =>
-      cache.put(
-        url,
-        new Response(buffer.slice(0), {
-          headers: {
-            'Content-Type': 'model/gltf-binary',
-            'Cache-Control': 'public, max-age=31536000, immutable',
-          },
-        }),
-      ),
-    )
-    .catch(() => {
-      // ignore quota errors
-    });
-}
-
-async function streamGlbResponse(
-  url: string,
-  cacheMode: RequestCache,
-  onProgress: (ratio: number) => void,
-): Promise<ArrayBuffer> {
-  const t0 = performance.now();
-  const res = await fetch(url, { cache: cacheMode, credentials: 'same-origin' });
-  if (!res.ok) {
-    const err = new Error(`HTTP ${res.status} fetching ${url}`) as Error & { status?: number };
-    err.status = res.status;
-    throw err;
-  }
-  const contentType = res.headers.get('content-type') || '';
-  if (contentType.includes('text/html') || contentType.includes('application/xhtml')) {
-    throw new Error(`Unexpected HTML response (${contentType}) fetching ${url}`);
-  }
-
-  const headerLen = Number(res.headers.get('content-length') || '0');
-  const expectedBytes = headerLen > 0 ? headerLen : 1_350_000;
-  let buffer: ArrayBuffer;
-
-  if (res.body && typeof res.body.getReader === 'function') {
-    const reader = res.body.getReader();
-    const chunks: Uint8Array[] = [];
-    let received = 0;
-
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value) {
-        chunks.push(value);
-        received += value.byteLength;
-        onProgress(Math.min(0.92, (received / Math.max(expectedBytes, received)) * 0.92));
-      }
-    }
-
-    const merged = new Uint8Array(received);
-    let offset = 0;
-    for (const chunk of chunks) {
-      merged.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-    buffer = merged.buffer;
-  } else {
-    buffer = await res.arrayBuffer();
-  }
-
-  if (!isValidGlbBuffer(buffer)) {
-    throw new Error(`Invalid binary GLB header received from ${url}`);
-  }
-
-  const elapsedMs = performance.now() - t0;
-  recordThroughputSample(buffer.byteLength, elapsedMs);
-  recordGlbDownload(url, buffer.byteLength, elapsedMs);
-  return buffer;
-}
-
 async function fetchModelBufferWithCache(
   url: string,
   onProgress: (ratio: number) => void,
 ): Promise<ArrayBuffer> {
-  ensurePersistentStorage();
   purgeLegacyModelCaches();
-  const optimizedUrl = url.replace(/^\/models\//, '/optimized-models/');
-  const cacheKey = optimizedUrl;
-
-  // 1. Try permanent IndexedDB storage first (works across all origins & survives cache eviction)
-  const idbBuffer = await readFleetModelFromIdb(cacheKey);
-  if (idbBuffer) {
-    recordGlbLoaded(cacheKey);
-    onProgress(0.95);
-    return idbBuffer;
-  }
-
-  // 2. Try persistent Cache Storage second (0ms network on repeat visits)
-  if (typeof caches !== 'undefined') {
-    try {
-      const cache = await caches.open(MODEL_CACHE_NAME);
-      const cached = await cache.match(cacheKey);
-      if (cached) {
-        onProgress(0.85);
-        const buf = await cached.arrayBuffer();
-        if (isValidGlbBuffer(buf)) {
-          recordGlbLoaded(cacheKey);
-          onProgress(0.95);
-          void saveFleetModelToIdb(cacheKey, buf);
-          return buf;
-        }
-        await cache.delete(cacheKey);
-      }
-    } catch {
-      // Cache Storage blocked (e.g., strict private mode); proceed with network
-    }
-  }
-
-  // 3. Stream over HTTP; if browser HTTP cache returns stale HTML/non-GLB, retry with cache: 'reload'
-  let buffer: ArrayBuffer | null = null;
-  let lastError: unknown = null;
-  const candidates = optimizedUrl === url ? [url] : [optimizedUrl, url];
-  const cacheModes: RequestCache[] = ['default', 'reload', 'reload'];
-
-  for (const candidate of candidates) {
-    for (let attempt = 0; attempt < cacheModes.length; attempt++) {
-      if (attempt > 0) {
-        await new Promise((r) => window.setTimeout(r, attempt * 350));
-      }
-      try {
-        buffer = await streamGlbResponse(candidate, cacheModes[attempt], onProgress);
-        break;
-      } catch (err) {
-        lastError = err;
-        // Never retry 404 Not Found; immediately fall back to the next candidate URL
-        if ((err as { status?: number })?.status === 404) {
-          break;
-        }
-      }
-    }
-    if (buffer) break;
-  }
-
-  if (!buffer) {
-    throw lastError instanceof Error ? lastError : new Error(`Failed to fetch valid GLB from ${url}`);
-  }
-
-  onProgress(0.95);
-
-  // Persist permanently in both IndexedDB and Cache Storage before completing
-  await Promise.all([
-    saveFleetModelToIdb(cacheKey, buffer),
-    saveFleetModelToCacheStorage(cacheKey, buffer),
-  ]);
-
-  return buffer;
+  return fetchModelBufferCached(url, {
+    validateGlb: true,
+    onProgress,
+  });
 }
 
 let openDbPromise: Promise<IDBDatabase> | null = null;
@@ -849,10 +608,13 @@ export async function preloadStartupAssets(
     playerModelId && getCarModelSpec(playerModelId) ? playerModelId : DEFAULT_MODEL_ID;
   const loadedIds: string[] = [];
 
-  // Load the player car and initial opponents before gameplay; Garage models stream in later.
+  // Preload ALL 15 Garage car models + the selected map's environment elements during startup
   const allModelIds: string[] = [primaryId];
   for (const id of botFleetIds) {
     if (getCarModelSpec(id) && !allModelIds.includes(id)) allModelIds.push(id);
+  }
+  for (const spec of CAR_MODELS) {
+    if (!allModelIds.includes(spec.id)) allModelIds.push(spec.id);
   }
 
   let envRatio = 0;
@@ -867,7 +629,7 @@ export async function preloadStartupAssets(
     }
     const modelsRatio = allModelIds.length > 0 ? modelsSum / allModelIds.length : 1;
     const raw =
-      overridePct ?? 1 + (envRatio * 0.06 + idbRatio * 0.04 + modelsRatio * 0.9) * 99;
+      overridePct ?? 1 + (envRatio * 0.14 + idbRatio * 0.04 + modelsRatio * 0.82) * 99;
     maxPct = Math.max(maxPct, Math.min(100, Math.round(raw)));
     onProgress({ percent: maxPct });
   };

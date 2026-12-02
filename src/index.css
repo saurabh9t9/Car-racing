@@ -1,6 +1,7 @@
 @import "tailwindcss" source(none);
 @source "./App.tsx";
 @source "./components";
+@source "./trackBuilder";
 @custom-variant short-landscape (@media (max-height: 540px) and (min-width: 560px));
 
 
@@ -297,4 +298,139 @@ html[data-software-gl='1'] .glass-fullscreen {
     radial-gradient(circle at 85% 88%, rgba(255, 178, 56, 0.12) 0%, transparent 46%),
     rgba(11, 11, 16, 0.93);
 }
+
+/* Scoped Track-Builder Studio Smoked Carbon Motorsport Glassmorphism */
+.track-studio-root .glass-panel {
+  background: linear-gradient(180deg, rgba(24, 26, 33, 0.88) 0%, rgba(12, 13, 18, 0.94) 100%);
+  border: 1px solid rgba(234, 88, 12, 0.34);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 14px 36px rgba(0, 0, 0, 0.58);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+.track-studio-root .glass-panel-2d {
+  background: linear-gradient(180deg, rgba(24, 26, 33, 0.78) 0%, rgba(12, 13, 18, 0.85) 100%);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(234, 88, 12, 0.38);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.09),
+    0 14px 36px rgba(0, 0, 0, 0.58);
+}
+
+.track-studio-root .glass-btn {
+  background: linear-gradient(180deg, rgba(26, 28, 36, 0.86) 0%, rgba(15, 17, 22, 0.92) 100%);
+  border: 1px solid rgba(234, 88, 12, 0.34);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  transition: border-color 150ms ease, background 150ms ease, transform 120ms ease;
+}
+.track-studio-root .glass-btn:hover:not(:disabled) {
+  border-color: rgba(249, 115, 22, 0.68);
+  background: linear-gradient(180deg, rgba(36, 39, 49, 0.92) 0%, rgba(20, 22, 29, 0.95) 100%);
+}
+
+.track-studio-root .glass-btn-active {
+  background: linear-gradient(135deg, rgba(249, 115, 22, 0.24) 0%, rgba(239, 68, 68, 0.14) 100%);
+  border: 1px solid rgba(249, 115, 22, 0.82);
+  color: #fdba74;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+
+.track-studio-root .cta-motorsport {
+  background: linear-gradient(135deg, #ea580c 0%, #f97316 48%, #fbbf24 100%);
+  border: 1px solid rgba(254, 215, 170, 0.45);
+  color: #090a0d;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.36),
+    0 6px 20px rgba(249, 115, 22, 0.28);
+  transition: filter 150ms ease, transform 120ms ease;
+}
+.track-studio-root .cta-motorsport:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.track-studio-root .glass-well {
+  background: rgba(9, 10, 14, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.track-studio-root .thin-scrollbar::-webkit-scrollbar {
+  height: 4px;
+  width: 4px;
+}
+.track-studio-root .thin-scrollbar::-webkit-scrollbar-track {
+  background: rgba(255, 255, 255, 0.03);
+}
+.track-studio-root .thin-scrollbar::-webkit-scrollbar-thumb {
+  background: rgba(249, 115, 22, 0.35);
+  border-radius: 9999px;
+}
+
+@media (pointer: coarse) {
+  .track-studio-root input[type='range'] {
+    min-height: 24px;
+    touch-action: pan-x;
+  }
+  .track-studio-root input[type='range']::-webkit-slider-thumb {
+    width: 18px;
+    height: 18px;
+  }
+}
+
+@media (max-height: 520px) and (orientation: landscape) {
+  .track-studio-root .landscape-compact-bar {
+    height: 40px !important;
+    min-height: 40px !important;
+    padding-top: 3px !important;
+    padding-bottom: 3px !important;
+  }
+  .track-studio-root .landscape-compact-dock {
+    padding-top: 4px !important;
+    padding-bottom: 4px !important;
+    padding-left: 6px !important;
+    padding-right: 6px !important;
+  }
+  .track-studio-root .landscape-compact-card {
+    width: 64px !important;
+    padding: 3px !important;
+  }
+  .track-studio-root .landscape-compact-thumb {
+    height: 26px !important;
+  }
+  .track-studio-root .landscape-hide-when-selected {
+    display: none !important;
+  }
+  .track-studio-root .landscape-show-inline {
+    display: inline !important;
+  }
+  .track-studio-root .landscape-hide {
+    display: none !important;
+  }
+  .track-studio-root .landscape-drive-steer {
+    width: 48px !important;
+    height: 48px !important;
+    border-radius: 14px !important;
+  }
+  .track-studio-root .landscape-drive-pedal {
+    height: 48px !important;
+    border-radius: 14px !important;
+  }
+  .track-studio-root .landscape-drive-gas {
+    height: 54px !important;
+    border-radius: 14px !important;
+  }
+  .track-studio-root .landscape-modal-list {
+    max-height: 112px !important;
+  }
+  .track-studio-root .landscape-minimap {
+    width: 82px !important;
+    height: 82px !important;
+    padding: 4px !important;
+    top: 52px !important;
+    bottom: auto !important;
+  }
+}
+
 

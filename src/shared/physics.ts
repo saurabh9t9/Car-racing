@@ -1,13 +1,18 @@
 import { DEFAULT_MODEL_ID, getCarModelSpec } from './carCatalog';
-import { projectOntoTrack, sampleTrackAt } from './trackMath';
+import { clampNum } from './propColliders';
+import { projectOntoTrack, sampleTrackAt, sampleTrackSurfaceElevation } from './trackMath';
 import type {
   ChassisId,
   CompiledTrack,
   HitEvent,
+  PaintFinish,
   RaceInput,
   RacerState,
   VehicleConfig,
   VehicleStats,
+  WheelId,
+  WingId,
+  WorldOBB,
 } from './types';
 
 export const STAT_BUDGET = 24;
@@ -49,6 +54,71 @@ export const CHASSIS_MODIFIERS: Record<ChassisId, Partial<VehicleStats>> = {
   bruiser: { speed: -1, accel: 0, handling: -1, ram: 3 },
   wedge: { speed: 2, accel: 1, handling: 0, ram: -1 },
 };
+
+export function sanitizeVehicleConfig(raw: unknown): VehicleConfig | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const r = raw as Record<string, unknown>;
+  const rawModelId = typeof r.modelId === 'string' ? r.modelId.trim().slice(0, 64) : '';
+  const modelSpec = rawModelId ? getCarModelSpec(rawModelId) : undefined;
+
+  const chassis: ChassisId = modelSpec
+    ? modelSpec.chassis
+    : r.chassis === 'coupe' || r.chassis === 'bruiser' || r.chassis === 'wedge'
+      ? r.chassis
+      : 'coupe';
+  const wing: WingId =
+    r.wing === 'none' || r.wing === 'ducktail' || r.wing === 'gt_wing' || r.wing === 'twin_fin'
+      ? r.wing
+      : 'gt_wing';
+  const wheels: WheelId =
+    r.wheels === 'alloy_5' || r.wheels === 'aero_disc' || r.wheels === 'deep_dish'
+      ? r.wheels
+      : 'alloy_5';
+  const finish: PaintFinish = r.finish === 'matte' ? 'matte' : 'metallic';
+  const hexColor = (v: unknown, fb: string) =>
+    typeof v === 'string' && /^#[0-9a-fA-F]{6}$/.test(v) ? v : fb;
+
+  const clampStat = (v: unknown) => {
+    const num = Number(v);
+    if (!Number.isFinite(num)) return 6;
+    return Math.max(1, Math.min(10, Math.round(num)));
+  };
+  const statsRaw = (r.stats && typeof r.stats === 'object' ? r.stats : {}) as Record<string, unknown>;
+  const stats: VehicleStats = {
+    speed: clampStat(statsRaw.speed),
+    accel: clampStat(statsRaw.accel),
+    handling: clampStat(statsRaw.handling),
+    ram: clampStat(statsRaw.ram),
+  };
+
+  let total = stats.speed + stats.accel + stats.handling + stats.ram;
+  if (total > STAT_BUDGET) {
+    const keys: Array<keyof VehicleStats> = ['speed', 'accel', 'handling', 'ram'];
+    while (total > STAT_BUDGET) {
+      let reduced = false;
+      for (const k of keys) {
+        if (total <= STAT_BUDGET) break;
+        if (stats[k] > 1) {
+          stats[k] -= 1;
+          total -= 1;
+          reduced = true;
+        }
+      }
+      if (!reduced) break;
+    }
+  }
+
+  return {
+    modelId: modelSpec ? modelSpec.id : DEFAULT_MODEL_ID,
+    chassis,
+    wing,
+    wheels,
+    primaryColor: hexColor(r.primaryColor, modelSpec?.primaryColor ?? DEFAULT_CAR_CONFIG.primaryColor),
+    accentColor: hexColor(r.accentColor, modelSpec?.accentColor ?? DEFAULT_CAR_CONFIG.accentColor),
+    finish,
+    stats,
+  };
+}
 
 export function getEffectiveStats(car: VehicleConfig): {
   maxSpeed: number;     // m/s
@@ -169,11 +239,13 @@ export function stepVehicle(
   dt: number,
   elapsedMs: number,
   totalLaps: number,
+  weather: WeatherPreset = 'sunny',
 ): { dashed: boolean; boosted: boolean; lapCompleted: boolean } {
   const clampedDt = Math.min(Math.max(dt, 0), 0.05);
   if (clampedDt <= 0) return { dashed: false, boosted: false, lapCompleted: false };
 
   const stats = getEffectiveStats(racer.car);
+  const handling = resolveWeatherHandling(weather);
   let dashed = false;
   let boosted = false;
   let lapCompleted = false;
@@ -222,7 +294,14 @@ export function stepVehicle(
   // Note: steer = -1 (left) increases heading (+yaw in right-hand Y-up where +Z is 0 and +X is +PI/2)
   const targetSteer = input.steer;
   racer.steerAngle += (targetSteer - racer.steerAngle) * Math.min(1, 14 * clampedDt);
-  racer.heading += -racer.steerAngle * stats.turnRate * speedFactor * reverseSign * stunMult * clampedDt;
+  racer.heading +=
+    -racer.steerAngle *
+    stats.turnRate *
+    handling.steerMult *
+    speedFactor *
+    reverseSign *
+    stunMult *
+    clampedDt;
 
   // Recompute basis after yaw
   const nFwdX = Math.sin(racer.heading);
@@ -251,20 +330,26 @@ export function stepVehicle(
   }
 
   const boostMult = racer.boostTimer > 0 ? 1.28 : 1.0;
-  const surfaceMaxSpeed = (offRoad ? stats.maxSpeed * 0.68 : stats.maxSpeed) * boostMult;
-  const surfaceDrag = offRoad ? 1.85 : 0.48;
+  const surfaceMaxSpeed =
+    (offRoad ? stats.maxSpeed * 0.68 : stats.maxSpeed * handling.topSpeedMult) * boostMult;
+  const surfaceDrag = (offRoad ? 1.85 : 0.48) * handling.dragMult;
 
   // Forward acceleration & braking
   let nextFwd = forwardSpeed;
   if (!racer.finished) {
     if (input.throttle > 0) {
-      nextFwd += input.throttle * stats.accelForce * (racer.boostTimer > 0 ? 1.45 : 1.0) * clampedDt;
+      nextFwd +=
+        input.throttle *
+        stats.accelForce *
+        handling.accelMult *
+        (racer.boostTimer > 0 ? 1.45 : 1.0) *
+        clampedDt;
     }
     if (input.brake > 0) {
       if (nextFwd > 1) {
-        nextFwd -= input.brake * stats.accelForce * 1.65 * clampedDt;
+        nextFwd -= input.brake * stats.accelForce * 1.65 * handling.brakeMult * clampedDt;
       } else {
-        nextFwd -= input.brake * stats.accelForce * 0.65 * clampedDt; // Reverse
+        nextFwd -= input.brake * stats.accelForce * 0.65 * handling.brakeMult * clampedDt; // Reverse
       }
     }
   }
@@ -276,9 +361,10 @@ export function stepVehicle(
   }
   if (nextFwd < -18) nextFwd = -18;
 
-  // Lateral tire grip (reduced while actively dashing or stunned so ram slides cleanly)
-  const grip = racer.dashTimer > 0 ? 1.8 : racer.stunTimer > 0 ? 2.2 : stats.lateralGrip;
-  const nextLat = lateralSpeed * Math.exp(-grip * clampedDt);
+  // Lateral tire grip (reduced while actively dashing or stunned, modulated by road weather condition)
+  const baseGrip =
+    racer.dashTimer > 0 ? 1.8 : racer.stunTimer > 0 ? 2.2 : stats.lateralGrip * handling.gripMult;
+  const nextLat = lateralSpeed * Math.exp(-baseGrip * clampedDt);
 
   racer.vx = nFwdX * nextFwd + nRightX * nextLat;
   racer.vz = nFwdZ * nextFwd + nRightZ * nextLat;
@@ -362,6 +448,7 @@ export function reconcileRacerFromServer(
   elapsedMs: number,
   totalLaps: number,
   visualCorrection: OnlineVisualCorrection,
+  weather: WeatherPreset = 'sunny',
 ): {
   pendingInputs: OnlineInputFrame[];
   elapsedMs: number;
@@ -378,7 +465,7 @@ export function reconcileRacerFromServer(
   let replayElapsedMs = elapsedMs;
   for (const frame of unacknowledgedInputs) {
     replayElapsedMs += frame.dt * 1000;
-    stepVehicle(predictedRacer, frame.input, track, frame.dt, replayElapsedMs, totalLaps);
+    stepVehicle(predictedRacer, frame.input, track, frame.dt, replayElapsedMs, totalLaps, weather);
   }
 
   const headingDelta = renderedHeading - predictedRacer.heading;
@@ -574,6 +661,123 @@ export function resolveObstacleCollisions(
         intensity: Math.max(0.55, Math.min(1.4, impactSpeed / 18)),
         kind: 'obstacle',
         obstacleId: obs.id,
+        timestamp: nowMs,
+      });
+    }
+  }
+
+  return hits;
+}
+
+/**
+ * Resolves solid collisions between racers and Track-Builder placed 3D props (using dual front/rear
+ * bumper spheres against WorldOBBs and ignoring overhead arches above car roof height).
+ */
+export function resolvePlacedPropCollisions(
+  racers: RacerState[],
+  worldBoxes: WorldOBB[],
+  track: CompiledTrack,
+  nowMs: number,
+): HitEvent[] {
+  if (!worldBoxes || worldBoxes.length === 0) return [];
+
+  const hits: HitEvent[] = [];
+  const carRadius = 1.25;
+  const bumperOffsets = [1.2, -1.2];
+
+  for (const r of racers) {
+    const carY = sampleTrackSurfaceElevation(r.x, r.z, track, r.trackT);
+    const fwdX = Math.sin(r.heading);
+    const fwdZ = Math.cos(r.heading);
+    let maxImpactIntensity = 0;
+    let impactX = r.x;
+    let impactZ = r.z;
+
+    for (let iter = 0; iter < 2; iter++) {
+      for (const offset of bumperOffsets) {
+        const sx = r.x + fwdX * offset;
+        const sz = r.z + fwdZ * offset;
+
+        for (const box of worldBoxes) {
+          if (box.minY > carY + 1.55 || box.maxY < carY - 0.5) continue;
+
+          const dx = sx - box.cx;
+          const dz = sz - box.cz;
+          const localX = dx * box.cosY - dz * box.sinY;
+          const localZ = dx * box.sinY + dz * box.cosY;
+
+          const clampedX = clampNum(localX, -box.halfW, box.halfW);
+          const clampedZ = clampNum(localZ, -box.halfD, box.halfD);
+
+          const diffX = localX - clampedX;
+          const diffZ = localZ - clampedZ;
+          const distSq = diffX * diffX + diffZ * diffZ;
+
+          if (distSq < carRadius * carRadius) {
+            let pushLocalX = 0;
+            let pushLocalZ = 0;
+            let normalLocalX = 0;
+            let normalLocalZ = 0;
+
+            if (distSq > 1e-6) {
+              const dist = Math.sqrt(distSq);
+              const pen = carRadius - dist;
+              normalLocalX = diffX / dist;
+              normalLocalZ = diffZ / dist;
+              pushLocalX = normalLocalX * pen;
+              pushLocalZ = normalLocalZ * pen;
+            } else {
+              const penX = box.halfW - Math.abs(localX) + carRadius;
+              const penZ = box.halfD - Math.abs(localZ) + carRadius;
+              if (penX < penZ) {
+                normalLocalX = localX >= 0 ? 1 : -1;
+                pushLocalX = normalLocalX * penX;
+              } else {
+                normalLocalZ = localZ >= 0 ? 1 : -1;
+                pushLocalZ = normalLocalZ * penZ;
+              }
+            }
+
+            const pushWorldX = pushLocalX * box.cosY + pushLocalZ * box.sinY;
+            const pushWorldZ = -pushLocalX * box.sinY + pushLocalZ * box.cosY;
+            const nx = normalLocalX * box.cosY + normalLocalZ * box.sinY;
+            const nz = -normalLocalX * box.sinY + normalLocalZ * box.cosY;
+
+            r.x += pushWorldX;
+            r.z += pushWorldZ;
+
+            const vn = r.vx * nx + r.vz * nz;
+            if (vn < 0) {
+              const impactSpeed = -vn;
+              r.vx -= nx * vn * 1.38;
+              r.vz -= nz * vn * 1.38;
+              r.vx *= 0.8;
+              r.vz *= 0.8;
+              r.speed = r.vx * fwdX + r.vz * fwdZ;
+              if (impactSpeed > 6) {
+                r.stunTimer = Math.max(r.stunTimer, 0.16);
+                const intensity = clampNum(impactSpeed / 18, 0.45, 1.35);
+                if (intensity > maxImpactIntensity) {
+                  maxImpactIntensity = intensity;
+                  impactX = sx - nx * carRadius;
+                  impactZ = sz - nz * carRadius;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if (maxImpactIntensity > 0) {
+      hits.push({
+        id: `prop-${r.id}-${nowMs}`,
+        attackerId: 'prop',
+        victimId: r.id,
+        x: impactX,
+        z: impactZ,
+        intensity: maxImpactIntensity,
+        kind: 'prop',
         timestamp: nowMs,
       });
     }

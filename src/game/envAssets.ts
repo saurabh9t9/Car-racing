@@ -6,8 +6,11 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { resolveEnvMaterialFlags } from '../shared/envMaterial';
 import type { TrackTheme } from '../shared/types';
 import {
+  fetchModelBufferWithSource,
+  getResourceBasePathForEnvModels,
+} from './assetCache';
+import {
   isBackgroundStreamingThrottled,
-  recordGlbDownload,
   recordGlbLoaded,
 } from './performanceStats';
 
@@ -142,6 +145,7 @@ const textureLoader = new THREE.TextureLoader();
 const cachedTextures = new Map<string, THREE.Texture>();
 const envAssetCache = new Map<EnvModelId, NormalizedEnvAsset>();
 const envPreloadPromises = new Map<TrackTheme, Promise<void>>();
+const completedThemes = new Set<TrackTheme>();
 const pendingEnvLoads = new Map<EnvModelId, Promise<void>>();
 let envLoader: GLTFLoader | null = null;
 
@@ -173,7 +177,7 @@ function getEnvGltfLoader(): GLTFLoader {
     loader.setResourcePath('/models/env/');
     loader.setMeshoptDecoder(MeshoptDecoder);
     const draco = new DRACOLoader();
-    draco.setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.5.6/');
+    draco.setDecoderPath('/draco/');
     loader.setDRACOLoader(draco);
     envLoader = loader;
   }
@@ -669,23 +673,16 @@ async function loadEnvironmentModel(spec: EnvModelSpec): Promise<void> {
 
   const load = (async () => {
     const loader = getEnvGltfLoader();
-    const optimizedUrl = spec.file.replace(/^\/models\//, '/optimized-models/');
-    const startedAt = performance.now();
-    let loadedUrl = optimizedUrl;
-    let response = await fetch(optimizedUrl, { credentials: 'same-origin' });
-    if (!response.ok) {
-      loadedUrl = spec.file;
-      response = await fetch(spec.file, { credentials: 'same-origin' });
-    }
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const buffer = await response.arrayBuffer();
-    recordGlbDownload(loadedUrl, buffer.byteLength, performance.now() - startedAt);
+    const { buffer, relativePath, fromCdn } = await fetchModelBufferWithSource(spec.file, {
+      validateGlb: true,
+    });
+    const resourcePath = getResourceBasePathForEnvModels(fromCdn);
     const gltf = await new Promise<{ scene: THREE.Group }>((resolve, reject) => {
-      loader.parse(buffer, '/models/env/', (parsed) => resolve(parsed), reject);
+      loader.parse(buffer, resourcePath, (parsed) => resolve(parsed), reject);
     });
     const normalized = normalizeEnvModel(spec, gltf.scene);
     envAssetCache.set(spec.id, normalized);
-    recordGlbLoaded(loadedUrl);
+    recordGlbLoaded(relativePath);
   })();
 
   pendingEnvLoads.set(spec.id, load);
@@ -703,6 +700,10 @@ function getEnvironmentModelSpecs(theme: TrackTheme): EnvModelSpec[] {
 
 export function getEnvironmentPreloadStepCount(theme: TrackTheme): number {
   return 4 + getEnvironmentModelSpecs(theme).length;
+}
+
+export function isEnvironmentPreloaded(theme: TrackTheme): boolean {
+  return completedThemes.has(theme);
 }
 
 export async function preloadEnvironmentAssets(
@@ -740,6 +741,7 @@ export async function preloadEnvironmentAssets(
       () => worker(),
     );
     await Promise.all([...textureTasks, ...modelTasks]);
+    completedThemes.add(theme);
   })();
 
   envPreloadPromises.set(theme, promise);

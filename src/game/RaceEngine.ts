@@ -6,13 +6,22 @@ import {
   DEFAULT_CAR_CONFIG,
   reconcileRacerFromServer,
   resolveObstacleCollisions,
+  resolvePlacedPropCollisions,
   resolveVehicleCollisions,
   stepVehicle,
   type OnlineInputFrame,
   type OnlineVisualCorrection,
   updateStandings,
 } from '../shared/physics';
-import { compileTrack, sampleTrackAt, STARTER_TRACKS } from '../shared/trackMath';
+import { buildWorldOBBs } from '../shared/propColliders';
+import { computeChaseCameraFraming } from '../shared/chaseCamera';
+import {
+  compileTrack,
+  getTrackSlopePitch,
+  sampleTrackAt,
+  sampleTrackSurfaceElevation,
+  STARTER_TRACKS,
+} from '../shared/trackMath';
 import type {
   CompiledTrack,
   HitEvent,
@@ -22,6 +31,7 @@ import type {
   TrackDefinition,
   VehicleConfig,
   WeatherPreset,
+  WorldOBB,
 } from '../shared/types';
 import {
   computeEffectivePixelRatio,
@@ -50,7 +60,6 @@ import {
   getCachedCarModelById,
   getCachedCustomCar,
   preloadCarModelById,
-  preloadRemainingFleetInBackground,
   preloadStartupAssets,
   reportBackgroundFrameMs,
   warmUpModelTextures,
@@ -59,8 +68,8 @@ import {
 } from './customModels';
 import {
   getGaragePaddockTexture,
+  isEnvironmentPreloaded,
   preloadEnvironmentAssets,
-  preloadRemainingEnvironmentBiomesInBackground,
   warmUpEnvTextures,
 } from './envAssets';
 import { buildTrackScene, type BuiltTrackScene } from './trackBuilder';
@@ -145,6 +154,7 @@ export class RaceEngine {
 
   private mode: EngineMode = 'title';
   private paused = false;
+  private suspended = false;
   private disposed = false;
   private frameId = 0;
   private lastTime = performance.now();
@@ -154,6 +164,7 @@ export class RaceEngine {
   private currentTrackDef: TrackDefinition = STARTER_TRACKS[0];
   private currentWeather: WeatherPreset = getDefaultWeatherForTheme(STARTER_TRACKS[0].theme);
   private compiledTrack: CompiledTrack = compileTrack(STARTER_TRACKS[0], 240);
+  private placedPropBoxes: WorldOBB[] = [];
   private builtTrack: BuiltTrackScene | null = null;
   private trackLoadToken = 0;
   private carRigs = new Map<string, CarRig>();
@@ -228,6 +239,7 @@ export class RaceEngine {
   private onHudUpdate: (hud: HudTelemetry) => void;
   private onSendOnlineInput?: (input: RaceInput, sequence: number) => void;
   private onModelLoadingChange?: (loading: boolean) => void;
+  private onContextLostChange?: (lost: boolean) => void;
   private lastHudEmitAt = 0;
 
   // Resize observer
@@ -239,11 +251,13 @@ export class RaceEngine {
     onSendOnlineInput?: (input: RaceInput, sequence: number) => void,
     onModelLoadingChange?: (loading: boolean) => void,
     onPerformanceUpdate?: (perf: PerformanceTelemetrySnapshot) => void,
+    onContextLostChange?: (lost: boolean) => void,
   ) {
     this.container = container;
     this.onHudUpdate = onHudUpdate;
     this.onSendOnlineInput = onSendOnlineInput;
     this.onModelLoadingChange = onModelLoadingChange;
+    this.onContextLostChange = onContextLostChange;
 
     this.isSoftwareGl = (() => {
       const gl = document.createElement('canvas').getContext('webgl2');
@@ -259,7 +273,11 @@ export class RaceEngine {
       window.matchMedia?.('(pointer: coarse)').matches ||
       Math.min(window.innerWidth, window.innerHeight) < 720;
     this.maxAutoLevel = mobileViewport ? 'MEDIUM' : 'HIGH';
-    this.initialAdaptiveLevel = this.isSoftwareGl || mobileViewport ? 'LOW' : 'MEDIUM';
+    this.initialAdaptiveLevel = this.isSoftwareGl
+      ? 'LOW'
+      : mobileViewport
+        ? 'MEDIUM'
+        : 'HIGH';
     this.adaptiveState = {
       level: this.initialAdaptiveLevel,
       resolutionScale: mobileViewport ? 0.85 : 1.0,
@@ -410,7 +428,7 @@ export class RaceEngine {
     playerCar: VehicleConfig,
     onProgress: (info: StartupLoadProgress) => void,
   ): Promise<void> {
-    const loadedIds = await preloadStartupAssets(
+    await preloadStartupAssets(
       playerCar.modelId,
       BOT_FLEET_IDS,
       this.isSoftwareGl,
@@ -424,17 +442,6 @@ export class RaceEngine {
       this.loadTrack(this.currentTrackDef, this.currentWeather);
       this.enterTitleMode(playerCar);
     }
-    // Silently warm-cache the remaining 15-car Garage fleet and other biome environments in background
-    void preloadRemainingFleetInBackground(
-      loadedIds,
-      BOT_FLEET_IDS,
-      this.isSoftwareGl,
-      () => this.disposed,
-    );
-    void preloadRemainingEnvironmentBiomesInBackground(
-      this.currentTrackDef.theme,
-      () => this.disposed,
-    );
   }
 
   private createGarageHalftoneBackdrop(driverName: string): THREE.CanvasTexture {
@@ -716,15 +723,21 @@ for (let y = 4; y < 320; y += step) {
     this.currentTrackDef = trackDef;
     if (weather) this.currentWeather = weather;
     this.compiledTrack = compileTrack(trackDef, 240);
+    this.placedPropBoxes = (trackDef.placedProps ?? [])
+      .filter((p) => p.solidPhysics !== false && p.colliders && p.colliders.length > 0)
+      .flatMap((p) => buildWorldOBBs(p.instanceId, p.colliders!, p.position, p.rotation[1], p.scale));
 
     const loadToken = ++this.trackLoadToken;
+    const alreadyReady = isEnvironmentPreloaded(trackDef.theme);
     this.rebuildTrackScene();
 
-    void preloadEnvironmentAssets(trackDef.theme).then(() => {
-      if (this.disposed || loadToken !== this.trackLoadToken) return;
-      warmUpEnvTextures(this.renderer);
-      this.rebuildTrackScene();
-    });
+    if (!alreadyReady) {
+      void preloadEnvironmentAssets(trackDef.theme).then(() => {
+        if (this.disposed || loadToken !== this.trackLoadToken) return;
+        warmUpEnvTextures(this.renderer);
+        this.rebuildTrackScene();
+      });
+    }
   }
 
   private rebuildTrackScene(): void {
@@ -881,8 +894,9 @@ for (let y = 4; y < 320; y += step) {
     }
 
     const s0 = sampleTrackAt(this.compiledTrack, 0);
-    this.camPos.set(s0.x - 24, 15, s0.z - 28);
-    this.camLook.set(s0.x, 1.5, s0.z);
+    const y0 = s0.y ?? 0;
+    this.camPos.set(s0.x - 24, y0 + 15, s0.z - 28);
+    this.camLook.set(s0.x, y0 + 1.5, s0.z);
     this.camera.position.copy(this.camPos);
     this.camera.lookAt(this.camLook);
     this.camFov = 65;
@@ -1525,7 +1539,30 @@ for (let y = 4; y < 320; y += step) {
       if (this.mode === 'race') {
         soundEngine.startEngine();
       }
-      soundEngine.setWeatherAmbience(this.currentWeather, this.mode !== 'garage');
+      soundEngine.setWeatherAmbience(this.currentWeather, this.mode !== 'garage' && !this.suspended);
+    }
+  }
+
+  public setSuspended(suspended: boolean): void {
+    if (this.suspended === suspended) return;
+    this.suspended = suspended;
+    if (suspended) {
+      cancelAnimationFrame(this.frameId);
+      clearTimeout(this.frameId);
+      this.keysHeld.clear();
+      this.clearVirtualControls();
+      soundEngine.stopEngine();
+      soundEngine.stopWeatherAmbience();
+      setBackgroundStreamingPaused(true);
+    } else {
+      setBackgroundStreamingPaused(this.mode === 'race');
+      this.lastTime = performance.now();
+      if (!this.disposed && !this.contextLost) {
+        if (!this.paused && this.mode !== 'garage') {
+          soundEngine.setWeatherAmbience(this.currentWeather, true);
+        }
+        this.tick();
+      }
     }
   }
 
@@ -1558,13 +1595,24 @@ for (let y = 4; y < 320; y += step) {
     if (!target) return;
     const fwdX = Math.sin(target.heading);
     const fwdZ = Math.cos(target.heading);
-    this.camPos.set(target.x - fwdX * 11.5, 4.8, target.z - fwdZ * 11.5);
-    this.camLook.set(target.x + fwdX * 6, 1.3, target.z + fwdZ * 6);
+    const surfaceY = sampleTrackSurfaceElevation(target.x, target.z, this.compiledTrack, target.trackT);
+    const framing = computeChaseCameraFraming(this.camera.aspect, 0, false);
+    const camX = target.x - fwdX * framing.chaseDist;
+    const camZ = target.z - fwdZ * framing.chaseDist;
+    const camSurfaceY = sampleTrackSurfaceElevation(camX, camZ, this.compiledTrack, target.trackT);
+    const camY = Math.max(surfaceY + framing.chaseHeight, camSurfaceY + framing.minGroundClearance);
+    const lookX = target.x + fwdX * framing.lookAheadDist;
+    const lookZ = target.z + fwdZ * framing.lookAheadDist;
+    const aheadSurfaceY = sampleTrackSurfaceElevation(lookX, lookZ, this.compiledTrack, target.trackT);
+    const lookY = surfaceY * 0.6 + aheadSurfaceY * 0.4 + framing.lookHeight;
+
+    this.camPos.set(camX, camY, camZ);
+    this.camLook.set(lookX, lookY, lookZ);
     this.camera.position.copy(this.camPos);
     this.camera.lookAt(this.camLook);
-    this.camFov = 64;
-    if (Math.abs(this.camera.fov - 64) > 0.05) {
-      this.camera.fov = 64;
+    this.camFov = framing.fov;
+    if (Math.abs(this.camera.fov - framing.fov) > 0.05) {
+      this.camera.fov = framing.fov;
       this.camera.updateProjectionMatrix();
     }
   }
@@ -1665,12 +1713,14 @@ for (let y = 4; y < 320; y += step) {
     this.contextLost = true;
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
+    this.onContextLostChange?.(true);
   };
 
   private handleContextRestored = () => {
     this.contextLost = false;
     this.lastTime = performance.now();
     this.applyGraphicsProfile(this.mode !== 'garage' && this.currentTrackDef.theme === 'sakura');
+    this.onContextLostChange?.(false);
     if (!this.disposed) {
       this.tick();
     }
@@ -1725,9 +1775,11 @@ for (let y = 4; y < 320; y += step) {
   }
 
   private triggerHitEffects(hit: HitEvent): void {
+    const hitY = sampleTrackSurfaceElevation(hit.x, hit.z, this.compiledTrack);
+
     if (hit.kind === 'cone') {
-      this.spawnParticles(hit.x, 0.55, hit.z, 12, 0xff5a1f, 11);
-      this.spawnParticles(hit.x, 0.6, hit.z, 6, 0xf8fafc, 9);
+      this.spawnParticles(hit.x, hitY + 0.55, hit.z, 12, 0xff5a1f, 11);
+      this.spawnParticles(hit.x, hitY + 0.6, hit.z, 6, 0xf8fafc, 9);
       if (hit.victimId === this.localId) {
         this.trauma = Math.min(1, this.trauma + 0.18);
         soundEngine.playRamImpact(0.35);
@@ -1736,8 +1788,8 @@ for (let y = 4; y < 320; y += step) {
     }
 
     if (hit.kind === 'obstacle') {
-      this.spawnParticles(hit.x, 0.75, hit.z, 16, 0xfbbf24, 13);
-      this.spawnParticles(hit.x, 0.65, hit.z, 10, 0x94a3b8, 9);
+      this.spawnParticles(hit.x, hitY + 0.75, hit.z, 16, 0xfbbf24, 13);
+      this.spawnParticles(hit.x, hitY + 0.65, hit.z, 10, 0x94a3b8, 9);
       this.carFlashTimers.set(hit.victimId, 0.08);
       if (hit.victimId === this.localId) {
         this.hitstopTimer = 0.04;
@@ -1749,8 +1801,22 @@ for (let y = 4; y < 320; y += step) {
       return;
     }
 
-    this.spawnParticles(hit.x, 0.7, hit.z, 18, 0xfbbf24, 14);
-    this.spawnParticles(hit.x, 0.8, hit.z, 8, 0xff4d2e, 10);
+    if (hit.kind === 'prop') {
+      this.spawnParticles(hit.x, hitY + 0.75, hit.z, 16, 0xfbbf24, 13);
+      this.spawnParticles(hit.x, hitY + 0.65, hit.z, 10, 0x94a3b8, 9);
+      this.carFlashTimers.set(hit.victimId, 0.08);
+      if (hit.victimId === this.localId) {
+        this.hitstopTimer = 0.04;
+        this.trauma = Math.min(1, this.trauma + 0.55 * hit.intensity);
+        soundEngine.playRamImpact(hit.intensity);
+        this.recentRamBanner = 'BARRIER IMPACT!';
+        this.ramBannerTimer = 1.1;
+      }
+      return;
+    }
+
+    this.spawnParticles(hit.x, hitY + 0.7, hit.z, 18, 0xfbbf24, 14);
+    this.spawnParticles(hit.x, hitY + 0.8, hit.z, 8, 0xff4d2e, 10);
     this.carFlashTimers.set(hit.victimId, 0.065);
 
     if (hit.attackerId === this.localId || hit.victimId === this.localId) {
@@ -1834,13 +1900,19 @@ for (let y = 4; y < 320; y += step) {
 
       const correction =
         this.isOnline && racer.id === this.localId ? this.onlineVisualCorrection : null;
-      rig.root.position.set(racer.x + (correction?.x ?? 0), 0, racer.z + (correction?.z ?? 0));
-      rig.root.rotation.y = racer.heading + (correction?.heading ?? 0);
+      const rx = racer.x + (correction?.x ?? 0);
+      const rz = racer.z + (correction?.z ?? 0);
+      const heading = racer.heading + (correction?.heading ?? 0);
+      const surfaceY = sampleTrackSurfaceElevation(rx, rz, this.compiledTrack, racer.trackT);
+      rig.root.position.set(rx, surfaceY, rz);
+      rig.root.rotation.y = heading;
 
-      // Dynamic body roll on steering & lateral dash tilt
+      // Dynamic body roll on steering/dash & longitudinal hill pitch
       const dashTilt = racer.dashTimer > 0 ? racer.dashDir * -0.22 : 0;
       const turnTilt = racer.steerAngle * Math.min(1, Math.abs(racer.speed) / 35) * 0.08;
       rig.bodyGroup.rotation.z += (dashTilt + turnTilt - rig.bodyGroup.rotation.z) * Math.min(1, 14 * dt);
+      const targetPitch = getTrackSlopePitch(rx, rz, heading, this.compiledTrack, racer.trackT);
+      rig.bodyGroup.rotation.x += (targetPitch - rig.bodyGroup.rotation.x) * Math.min(1, 14 * dt);
 
       // Front wheel steering & tire rotation (skip on distant LOD2 silhouettes)
       if (lod < 2) {
@@ -1863,15 +1935,15 @@ for (let y = 4; y < 320; y += step) {
 
       // Emit subtle boost/dash trails
       if (racer.dashTimer > 0 && Math.random() < 0.6) {
-        this.spawnParticles(racer.x, 0.35, racer.z, 1, 0x38bdf8, 4);
+        this.spawnParticles(racer.x, surfaceY + 0.35, racer.z, 1, 0x38bdf8, 4);
       } else if (racer.boostTimer > 0 && Math.random() < 0.45) {
-        this.spawnParticles(racer.x, 0.32, racer.z, 1, 0xff4d2e, 3);
+        this.spawnParticles(racer.x, surfaceY + 0.32, racer.z, 1, 0xff4d2e, 3);
       }
     }
   }
 
   private tick = () => {
-    if (this.disposed || this.contextLost) return;
+    if (this.disposed || this.contextLost || this.suspended) return;
 
     const frameStart = performance.now();
     const now = frameStart;
@@ -1904,9 +1976,10 @@ for (let y = 4; y < 320; y += step) {
       const sway = Math.sin(now * 0.00035) * 4.5;
       const targetX = lead.x + fwdX * 17 + rightX * (13 + sway);
       const targetZ = lead.z + fwdZ * 17 + rightZ * (13 + sway);
+      const leadSurfaceY = sampleTrackSurfaceElevation(lead.x, lead.z, this.compiledTrack, lead.trackT);
       const damp = 1 - Math.exp(-3.4 * dt);
-      this.camPos.lerp(_v3A.set(targetX, 8.6, targetZ), damp);
-      this.camLook.lerp(_v3B.set(lead.x - rightX * 3.5, 1.1, lead.z - rightZ * 3.5), damp);
+      this.camPos.lerp(_v3A.set(targetX, leadSurfaceY + 8.6, targetZ), damp);
+      this.camLook.lerp(_v3B.set(lead.x - rightX * 3.5, leadSurfaceY + 1.1, lead.z - rightZ * 3.5), damp);
       this.camera.position.copy(this.camPos);
       this.camera.lookAt(this.camLook);
     } else if (this.mode === 'garage') {
@@ -2050,6 +2123,18 @@ for (let y = 4; y < 320; y += step) {
             this.triggerHitEffects(h);
           }
 
+          if (this.placedPropBoxes.length > 0) {
+            const propHits = resolvePlacedPropCollisions(
+              this.localRacers,
+              this.placedPropBoxes,
+              this.compiledTrack,
+              now,
+            );
+            for (const h of propHits) {
+              this.triggerHitEffects(h);
+            }
+          }
+
           if (this.builtTrack) {
             for (const [obsId, mesh] of this.builtTrack.obstacleMeshes.entries()) {
               const until = this.brokenObstacleUntil.get(obsId) ?? 0;
@@ -2088,24 +2173,51 @@ for (let y = 4; y < 320; y += step) {
       const localHeading = local.heading + (correction?.heading ?? 0);
       const fwdX = Math.sin(localHeading);
       const fwdZ = Math.cos(localHeading);
+      const localSurfaceY = sampleTrackSurfaceElevation(localX, localZ, this.compiledTrack, local.trackT);
       const speedRatio = Math.max(0, local.speed) / 60;
-      const desiredX = localX - fwdX * (10.8 + speedRatio * 1.8);
-      const desiredZ = localZ - fwdZ * (10.8 + speedRatio * 1.8);
-      const desiredY = 4.45 + speedRatio * 0.55;
+      const framing = computeChaseCameraFraming(
+        this.camera.aspect,
+        speedRatio,
+        local.boostTimer > 0,
+      );
+      const desiredX = localX - fwdX * framing.chaseDist;
+      const desiredZ = localZ - fwdZ * framing.chaseDist;
+      const camSurfaceY = sampleTrackSurfaceElevation(
+        desiredX,
+        desiredZ,
+        this.compiledTrack,
+        local.trackT,
+      );
+      const desiredY = Math.max(
+        localSurfaceY + framing.chaseHeight,
+        camSurfaceY + framing.minGroundClearance,
+      );
+      const lookX = localX + fwdX * framing.lookAheadDist;
+      const lookZ = localZ + fwdZ * framing.lookAheadDist;
+      const aheadSurfaceY = sampleTrackSurfaceElevation(
+        lookX,
+        lookZ,
+        this.compiledTrack,
+        local.trackT,
+      );
+      const targetLookY = localSurfaceY * 0.6 + aheadSurfaceY * 0.4 + framing.lookHeight;
 
-      const camDamp = 1 - Math.exp(-9.5 * dt);
+      const camDamp = 1 - Math.exp(-12.5 * dt);
       this.camPos.lerp(_v3A.set(desiredX, desiredY, desiredZ), camDamp);
-      this.camLook.lerp(_v3B.set(localX + fwdX * 7.5, 1.35, localZ + fwdZ * 7.5), 1 - Math.exp(-13 * dt));
+      this.camLook.lerp(
+        _v3B.set(lookX, targetLookY, lookZ),
+        1 - Math.exp(-16 * dt),
+      );
 
       // Decaying trauma shake
       const shake = this.trauma * this.trauma;
-      const shakeX = (Math.random() - 0.5) * shake * 1.1;
-      const shakeY = (Math.random() - 0.5) * shake * 0.7;
+      const shakeX = (Math.random() - 0.5) * shake * 0.85;
+      const shakeY = (Math.random() - 0.5) * shake * 0.55;
 
       this.camera.position.set(this.camPos.x + shakeX, this.camPos.y + shakeY, this.camPos.z);
       this.camera.lookAt(this.camLook);
 
-      const targetFov = 64 + speedRatio * 11 + (local.boostTimer > 0 ? 6 : 0);
+      const targetFov = framing.fov;
       this.camFov += (targetFov - this.camFov) * Math.min(1, 6 * dt);
       if (Math.abs(this.camera.fov - this.camFov) > 0.05) {
         this.camera.fov = this.camFov;
@@ -2114,8 +2226,12 @@ for (let y = 4; y < 320; y += step) {
 
       // Move directional light shadow frustum with local car along biome sun direction
       const [sx, sy, sz] = this.builtTrack?.palette.sunDirection ?? [0.52, 0.62, 0.42];
-      this.keyLight.position.set(local.x + sx * 100, Math.max(25, sy * 120), local.z + sz * 100);
-      this.keyLight.target.position.set(local.x, 0, local.z);
+      this.keyLight.position.set(
+        local.x + sx * 100,
+        localSurfaceY + Math.max(25, sy * 120),
+        local.z + sz * 100,
+      );
+      this.keyLight.target.position.set(local.x, localSurfaceY, local.z);
 
       soundEngine.updateEngine(
         speedRatio,
@@ -2186,11 +2302,12 @@ for (let y = 4; y < 320; y += step) {
   private updateRainParticles(dt: number): void {
     const cx = this.camera.position.x;
     const cz = this.camera.position.z;
+    const minRainY = Math.max(0.2, this.camera.position.y - 5.5);
     for (let i = 0; i < RAIN_DROP_COUNT; i++) {
       if (i >= this.activeRainCount) break;
       const base = i * 4;
       let y = this.rainOffsets[base + 1] - this.rainOffsets[base + 3] * dt;
-      if (y < 0.2) y = 23 + (y % 23);
+      if (y < minRainY || y > minRainY + 26) y = minRainY + 22 + Math.random() * 4;
       this.rainOffsets[base + 1] = y;
       _dummy.position.set(cx + this.rainOffsets[base], y, cz + this.rainOffsets[base + 2]);
       _dummy.rotation.set(0, 0, 0.11);
