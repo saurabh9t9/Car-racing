@@ -117,7 +117,7 @@ class SoundEngine {
     return this.muted || this.mix.ambient <= 0;
   }
 
-  private syncBodyDataset(lastCue?: 'thunder' | 'crickets'): void {
+  private syncBodyDataset(lastCue?: 'thunder' | 'wind_howl' | 'crickets'): void {
     if (typeof document === 'undefined' || !document.body) return;
     const profile = resolveAmbientAudioProfile(this.ambientWeather);
     document.body.dataset.ambient = this.ambientActive && !this.isAmbientMuted() ? profile.mode : 'off';
@@ -426,8 +426,8 @@ class SoundEngine {
       if (!this.ambientActive || this.isAmbientMuted()) return;
       if (profile.eventKind === 'thunder') {
         this.playThunder();
-      } else if (profile.eventKind === 'crickets') {
-        this.playCricketChirp();
+      } else if (profile.eventKind === 'wind_howl') {
+        this.playWindHowl();
       }
       this.scheduleNextAmbientEvent(false);
     }, delayMs);
@@ -535,6 +535,40 @@ class SoundEngine {
     subGain.connect(this.ambientBus);
     sub.start(now);
     sub.stop(now + 1.65);
+  }
+
+  public playWindHowl(): void {
+    if (this.isAmbientMuted() || !this.canStartContextWithoutWarning()) return;
+    const ctx = this.ensureContext();
+    if (!ctx || !this.ambientBus) return;
+
+    this.ambientTriggerCount += 1;
+    this.syncBodyDataset('wind_howl');
+    const now = ctx.currentTime;
+    const duration = 2.1 + Math.random() * 0.8;
+
+    const src = ctx.createBufferSource();
+    src.buffer = this.getNoiseBuffer(ctx);
+    src.loop = true;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    const peakFreq = 520 + Math.random() * 240;
+    filter.frequency.setValueAtTime(260, now);
+    filter.frequency.exponentialRampToValueAtTime(peakFreq, now + duration * 0.42);
+    filter.frequency.exponentialRampToValueAtTime(240, now + duration);
+    filter.Q.value = 3.2;
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.09, now + duration * 0.38);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.ambientBus);
+    src.start(now);
+    src.stop(now + duration + 0.05);
   }
 
   public playCricketChirp(): void {

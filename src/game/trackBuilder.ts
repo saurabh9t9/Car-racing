@@ -9,6 +9,7 @@ import {
 import { computeTrackTurnSignage, sampleTrackAt, sampleTrackSurfaceElevation } from '../shared/trackMath';
 import type { CompiledTrack, ObstacleKind, TrackTheme, WeatherPreset } from '../shared/types';
 import {
+  getDefaultWeatherForTheme,
   resolveEnvironmentLighting,
   type EnvironmentLightingProfile,
 } from '../shared/weather';
@@ -28,7 +29,7 @@ export type { EnvironmentLightingProfile as ThemePalette };
 export const TRACK_THEMES: Record<TrackTheme, EnvironmentLightingProfile> = {
   alpine: resolveEnvironmentLighting('alpine', 'sunny'),
   sunset: resolveEnvironmentLighting('sunset', 'sunny'),
-  midnight: resolveEnvironmentLighting('midnight', 'night'),
+  midnight: resolveEnvironmentLighting('midnight', getDefaultWeatherForTheme('midnight')),
   coastal: resolveEnvironmentLighting('coastal', 'sunny'),
   sakura: resolveEnvironmentLighting('sakura', 'sunny'),
 };
@@ -387,7 +388,7 @@ function addSkyEnvironment(group: THREE.Group, palette: EnvironmentLightingProfi
     } else {
       cTmp.copy(midColor).lerp(zenithColor, (yNorm - 0.28) / 0.72);
     }
-    if (palette.skyMode === 'sky' && vy > -20) {
+    if (palette.skyMode === 'sunny' && vy > -20) {
       vDir.set(vx, vy, vz).normalize();
       const align = Math.max(0, vDir.dot(sunDir));
       const halo = Math.pow(align, 14) * 0.42;
@@ -406,7 +407,7 @@ function addSkyEnvironment(group: THREE.Group, palette: EnvironmentLightingProfi
   });
   group.add(new THREE.Mesh(domeGeo, domeMat));
 
-  if (palette.skyMode === 'sky') {
+  if (palette.skyMode === 'sunny') {
     const sunDisc = new THREE.Mesh(
       new THREE.CircleGeometry(22, 16),
       new THREE.MeshBasicMaterial({
@@ -683,7 +684,7 @@ export interface BuiltTrackScene {
 export function buildTrackScene(
   track: CompiledTrack,
   maxAnisotropy: number,
-  weather: WeatherPreset = track.def.theme === 'midnight' ? 'night' : 'sunny',
+  weather: WeatherPreset = getDefaultWeatherForTheme(track.def.theme),
 ): BuiltTrackScene {
   const group = new THREE.Group();
   let disposed = false;
@@ -722,7 +723,16 @@ export function buildTrackScene(
     const oceanGeo = new THREE.RingGeometry(245, 760, 40);
     oceanGeo.rotateX(-Math.PI * 0.5);
     const oceanMat = new THREE.MeshStandardMaterial({
-      color: palette.weather === 'night' ? 0x0c3454 : palette.weather === 'rainy' ? 0x2c5670 : 0x0c7fa8,
+      color:
+        palette.weather === 'rainy'
+          ? 0x2c5670
+          : palette.weather === 'cloudy'
+            ? 0x1e4d6b
+            : palette.weather === 'foggy'
+              ? 0x3b637a
+              : palette.weather === 'snowy'
+                ? 0x4c7c99
+                : 0x0c7fa8,
       roughness: 0.16,
       metalness: 0.42,
       envMapIntensity: 1.15,

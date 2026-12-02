@@ -452,11 +452,14 @@ test('weather presets resolve distinct RaceEngine lighting, sky, road surface, a
 
   assert.deepEqual(
     WEATHER_PRESETS.map((p) => p.id),
-    ['sunny', 'rainy', 'night'],
+    ['sunny', 'cloudy', 'rainy', 'foggy', 'snowy'],
   );
   assert.equal(isWeatherPreset('sunny'), true);
+  assert.equal(isWeatherPreset('cloudy'), true);
   assert.equal(isWeatherPreset('rainy'), true);
-  assert.equal(isWeatherPreset('night'), true);
+  assert.equal(isWeatherPreset('foggy'), true);
+  assert.equal(isWeatherPreset('snowy'), true);
+  assert.equal(isWeatherPreset('night'), false);
   assert.equal(isWeatherPreset('blizzard'), false);
 
   assert.equal(isTrackTheme('coastal'), true);
@@ -465,22 +468,29 @@ test('weather presets resolve distinct RaceEngine lighting, sky, road surface, a
 
   assert.equal(getDefaultWeatherForTheme('alpine'), 'sunny');
   assert.equal(getDefaultWeatherForTheme('sunset'), 'sunny');
-  assert.equal(getDefaultWeatherForTheme('midnight'), 'night');
+  assert.equal(getDefaultWeatherForTheme('midnight'), 'rainy');
   assert.equal(getDefaultWeatherForTheme('coastal'), 'sunny');
   assert.equal(getDefaultWeatherForTheme('sakura'), 'sunny');
 
   for (const theme of ['alpine', 'sunset', 'midnight', 'coastal', 'sakura'] as const) {
     const sunny = resolveEnvironmentLighting(theme, 'sunny');
+    const cloudy = resolveEnvironmentLighting(theme, 'cloudy');
     const rainy = resolveEnvironmentLighting(theme, 'rainy');
-    const night = resolveEnvironmentLighting(theme, 'night');
+    const foggy = resolveEnvironmentLighting(theme, 'foggy');
+    const snowy = resolveEnvironmentLighting(theme, 'snowy');
 
-    assert.equal(sunny.skyMode, 'sky');
+    assert.equal(sunny.skyMode, 'sunny');
     assert.equal(sunny.hasRain, false);
+    assert.equal(sunny.hasSnow, false);
     assert.equal(sunny.showStars, false);
     assert.ok(sunny.sunIntensity >= 1.9);
-    assert.ok(sunny.roadRoughness >= 0.8);
+    assert.ok(sunny.roadRoughness >= 0.4);
 
-    assert.equal(rainy.skyMode, 'overcast');
+    assert.equal(cloudy.skyMode, 'cloudy');
+    assert.equal(cloudy.hasRain, false);
+    assert.ok(cloudy.fogFar < sunny.fogFar);
+
+    assert.equal(rainy.skyMode, 'rainy');
     assert.equal(rainy.hasRain, true);
     assert.equal(rainy.showStars, false);
     assert.ok(rainy.fogFar < sunny.fogFar, 'Rainy fog should reduce visibility compared to sunny');
@@ -488,21 +498,29 @@ test('weather presets resolve distinct RaceEngine lighting, sky, road surface, a
     assert.ok(rainy.roadMetalness >= 0.3);
     assert.ok(rainy.lightPostCount >= 20);
 
-    assert.equal(night.skyMode, 'night');
-    assert.equal(night.hasRain, false);
-    assert.equal(night.showStars, true);
-    assert.ok(night.lightPostCount >= 24);
-    assert.notEqual(night.fogColor, sunny.fogColor);
+    assert.equal(foggy.skyMode, 'foggy');
+    assert.equal(foggy.hasMist, true);
+    assert.equal(foggy.fogType, 'exp2');
+
+    assert.equal(snowy.skyMode, 'snowy');
+    assert.equal(snowy.hasSnow, true);
+    assert.equal(snowy.snowCover, 1.0);
+    assert.notEqual(snowy.fogColor, sunny.fogColor);
   }
 
   const { computeNextAmbientDelayMs, resolveAmbientAudioProfile } = await import('./weather');
   const sunnyAudio = resolveAmbientAudioProfile('sunny');
+  const cloudyAudio = resolveAmbientAudioProfile('cloudy');
   const rainyAudio = resolveAmbientAudioProfile('rainy');
-  const nightAudio = resolveAmbientAudioProfile('night');
+  const foggyAudio = resolveAmbientAudioProfile('foggy');
+  const snowyAudio = resolveAmbientAudioProfile('snowy');
 
   assert.equal(sunnyAudio.mode, 'breeze');
   assert.equal(sunnyAudio.eventKind, 'none');
   assert.equal(computeNextAmbientDelayMs(sunnyAudio, 0.5), 0);
+
+  assert.equal(cloudyAudio.mode, 'wind_gust');
+  assert.equal(cloudyAudio.eventKind, 'none');
 
   assert.equal(rainyAudio.mode, 'rain_storm');
   assert.equal(rainyAudio.eventKind, 'thunder');
@@ -510,11 +528,13 @@ test('weather presets resolve distinct RaceEngine lighting, sky, road surface, a
   assert.equal(computeNextAmbientDelayMs(rainyAudio, 0), rainyAudio.eventMinIntervalMs);
   assert.equal(computeNextAmbientDelayMs(rainyAudio, 1), rainyAudio.eventMaxIntervalMs);
 
-  assert.equal(nightAudio.mode, 'night_crickets');
-  assert.equal(nightAudio.eventKind, 'crickets');
-  assert.equal(computeNextAmbientDelayMs(nightAudio, 0), nightAudio.eventMinIntervalMs);
-  assert.equal(computeNextAmbientDelayMs(nightAudio, 1), nightAudio.eventMaxIntervalMs);
-  assert.ok(nightAudio.eventMaxIntervalMs < rainyAudio.eventMinIntervalMs);
+  assert.equal(foggyAudio.mode, 'fog_hush');
+  assert.equal(foggyAudio.eventKind, 'none');
+
+  assert.equal(snowyAudio.mode, 'blizzard_wind');
+  assert.equal(snowyAudio.eventKind, 'wind_howl');
+  assert.equal(computeNextAmbientDelayMs(snowyAudio, 0), snowyAudio.eventMinIntervalMs);
+  assert.equal(computeNextAmbientDelayMs(snowyAudio, 1), snowyAudio.eventMaxIntervalMs);
 });
 
 test('buildTrackCardMetrics computes rounded arena area, km lap length, counts, and SVG path', async () => {

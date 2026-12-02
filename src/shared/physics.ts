@@ -1,6 +1,7 @@
 import { DEFAULT_MODEL_ID, getCarModelSpec } from './carCatalog';
 import { clampNum } from './propColliders';
 import { projectOntoTrack, sampleTrackAt, sampleTrackSurfaceElevation } from './trackMath';
+import { resolveWeatherHandling } from './weather';
 import type {
   ChassisId,
   CompiledTrack,
@@ -10,6 +11,7 @@ import type {
   RacerState,
   VehicleConfig,
   VehicleStats,
+  WeatherPreset,
   WheelId,
   WingId,
   WorldOBB,
