@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { Water } from 'three/examples/jsm/objects/Water.js';
 import { getEmbankmentSkirtSpread } from '../shared/propColliders';
 import {
   DEFAULT_SAKURA_FOOTPRINTS,
@@ -8,6 +9,12 @@ import {
 } from '../shared/sceneryPlacement';
 import { computeTrackTurnSignage, sampleTrackAt, sampleTrackSurfaceElevation } from '../shared/trackMath';
 import type { CompiledTrack, ObstacleKind, TrackTheme, WeatherPreset } from '../shared/types';
+import {
+  computeTrackOuterRadius,
+  findSafeWaterPockets,
+  resolveWaterAppearance,
+  type SafeWaterPocket,
+} from '../shared/waterPlacement';
 import {
   getDefaultWeatherForTheme,
   resolveEnvironmentLighting,
@@ -23,6 +30,8 @@ import {
   getEnvAsset,
   type EnvModelId,
 } from './envAssets';
+import { createReflectiveWater, disposeReflectiveWater } from './waterUtils';
+import type { RoadWeatherUniforms, TrackWeatherBindings } from './WeatherController';
 
 export type { EnvironmentLightingProfile as ThemePalette };
 
@@ -365,88 +374,7 @@ function buildEmbankmentSkirtGeometry(
   return geo;
 }
 
-function addSkyEnvironment(group: THREE.Group, palette: EnvironmentLightingProfile): void {
-  // Fast vertex-colored atmospheric dome across all presets (avoids expensive per-pixel Sky.js scattering shader)
-  const domeGeo = new THREE.SphereGeometry(520, 20, 14);
-  const posAttr = domeGeo.attributes.position;
-  const colors = new Float32Array(posAttr.count * 3);
-  const zenithColor = new THREE.Color(palette.skyZenithColor);
-  const midColor = new THREE.Color(palette.skyColor);
-  const horizonColor = new THREE.Color(palette.fogColor);
-  const sunDir = new THREE.Vector3(...palette.sunDirection).normalize();
-  const sunGlow = new THREE.Color(palette.sunColor);
-  const vDir = new THREE.Vector3();
-  const cTmp = new THREE.Color();
-
-  for (let i = 0; i < posAttr.count; i++) {
-    const vx = posAttr.getX(i);
-    const vy = posAttr.getY(i);
-    const vz = posAttr.getZ(i);
-    const yNorm = Math.max(0, Math.min(1, vy / 520));
-    if (yNorm < 0.28) {
-      cTmp.copy(horizonColor).lerp(midColor, yNorm / 0.28);
-    } else {
-      cTmp.copy(midColor).lerp(zenithColor, (yNorm - 0.28) / 0.72);
-    }
-    if (palette.skyMode === 'sunny' && vy > -20) {
-      vDir.set(vx, vy, vz).normalize();
-      const align = Math.max(0, vDir.dot(sunDir));
-      const halo = Math.pow(align, 14) * 0.42;
-      cTmp.lerp(sunGlow, halo);
-    }
-    colors[i * 3] = cTmp.r;
-    colors[i * 3 + 1] = cTmp.g;
-    colors[i * 3 + 2] = cTmp.b;
-  }
-  domeGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-  const domeMat = new THREE.MeshBasicMaterial({
-    vertexColors: true,
-    side: THREE.BackSide,
-    depthWrite: false,
-    fog: false,
-  });
-  group.add(new THREE.Mesh(domeGeo, domeMat));
-
-  if (palette.skyMode === 'sunny') {
-    const sunDisc = new THREE.Mesh(
-      new THREE.CircleGeometry(22, 16),
-      new THREE.MeshBasicMaterial({
-        color: palette.sunColor,
-        fog: false,
-        depthWrite: false,
-      }),
-    );
-    sunDisc.position.copy(sunDir).multiplyScalar(470);
-    sunDisc.lookAt(0, 0, 0);
-    group.add(sunDisc);
-    return;
-  }
-
-  if (!palette.showStars) return;
-
-  // Crisp overhead starfield on clear night sky
-  const starCount = 360;
-  const starPos = new Float32Array(starCount * 3);
-  for (let i = 0; i < starCount; i++) {
-    const hash1 = ((Math.sin(i * 12.9898 + 1.23) * 43758.5453) % 1 + 1) % 1;
-    const hash2 = ((Math.sin(i * 78.233 + 4.56) * 19341.123) % 1 + 1) % 1;
-    const theta = hash1 * Math.PI * 2;
-    const phi = 0.16 + hash2 * (Math.PI * 0.44);
-    const r = 480;
-    starPos[i * 3] = r * Math.cos(phi) * Math.cos(theta);
-    starPos[i * 3 + 1] = r * Math.sin(phi);
-    starPos[i * 3 + 2] = r * Math.cos(phi) * Math.sin(theta);
-  }
-  const starGeo = new THREE.BufferGeometry();
-  starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
-  const starMat = new THREE.PointsMaterial({
-    color: 0xe2e8f0,
-    size: 2.2,
-    sizeAttenuation: true,
-    fog: false,
-  });
-  group.add(new THREE.Points(starGeo, starMat));
-}
+// Sky atmosphere, clouds, sun halo, and night starfield are rendered procedurally by WeatherController.
 
 let sharedBeaconMat: THREE.MeshStandardMaterial | null = null;
 function getSharedBeaconMat(): THREE.MeshStandardMaterial {
@@ -676,15 +604,102 @@ export interface BuiltTrackScene {
   group: THREE.Group;
   palette: EnvironmentLightingProfile;
   obstacleMeshes: Map<string, THREE.Group>;
+  weatherBindings: TrackWeatherBindings;
   updateLod: (x: number, z: number, maxDistance: number) => void;
   setLowDetailMode: (lowDetail: boolean) => void;
   dispose: () => void;
+}
+
+function attachWetPuddleRoadShader(
+  roadMat: THREE.MeshStandardMaterial,
+  uniforms: RoadWeatherUniforms,
+): void {
+  roadMat.customProgramCacheKey = () => 'turbo-drifter-wet-road-v1';
+  roadMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uWetness = uniforms.uWetness;
+    shader.uniforms.uPuddleStrength = uniforms.uPuddleStrength;
+    shader.uniforms.uTime = uniforms.uTime;
+    shader.uniforms.uSnowCover = uniforms.uSnowCover;
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+varying vec3 vRoadWorldPos;`,
+      )
+      .replace(
+        '#include <project_vertex>',
+        `vRoadWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+#include <project_vertex>`,
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+uniform float uWetness;
+uniform float uPuddleStrength;
+uniform float uTime;
+uniform float uSnowCover;
+varying vec3 vRoadWorldPos;
+
+float roadHash(vec2 p) {
+  p = fract(p * vec2(127.1, 311.7));
+  p += dot(p, p + 34.23);
+  return fract(p.x * p.y);
+}
+
+float roadNoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(roadHash(i), roadHash(i + vec2(1.0, 0.0)), f.x),
+    mix(roadHash(i + vec2(0.0, 1.0)), roadHash(i + vec2(1.0, 1.0)), f.x),
+    f.y
+  );
+}
+
+float computeRoadPuddleMask(vec2 wp) {
+  float n = roadNoise(wp * 0.085) * 0.65 + roadNoise(wp * 0.24 + vec2(5.3, 9.1)) * 0.35;
+  return smoothstep(0.56 - uPuddleStrength * 0.24, 0.78 - uPuddleStrength * 0.16, n) * uPuddleStrength;
+}`,
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+float rwMask = computeRoadPuddleMask(vRoadWorldPos.xz);
+float wetDarken = mix(1.0, 0.66, clamp(uWetness * 0.72 + rwMask * 0.36, 0.0, 1.0));
+diffuseColor.rgb *= wetDarken;
+if (uSnowCover > 0.05) {
+  float frostN = roadNoise(vRoadWorldPos.xz * 0.22);
+  float frostMask = smoothstep(0.52, 0.85, frostN) * uSnowCover * 0.42;
+  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.86, 0.91, 0.96), frostMask);
+}`,
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+float rpMask = computeRoadPuddleMask(vRoadWorldPos.xz);
+float ripple = 0.0;
+if (uWetness > 0.5 && rpMask > 0.2) {
+  vec2 cell = floor(vRoadWorldPos.xz * 1.15);
+  vec2 local = fract(vRoadWorldPos.xz * 1.15) - 0.5;
+  float seed = roadHash(cell);
+  float tPhase = fract(uTime * 1.65 + seed);
+  float dRing = abs(length(local) - tPhase * 0.46);
+  ripple = smoothstep(0.06, 0.0, dRing) * (1.0 - tPhase) * rpMask * 0.18;
+}
+roughnessFactor = clamp(mix(roughnessFactor, 0.05, rpMask * 0.9) + ripple, 0.04, 1.0);`,
+      );
+  };
 }
 
 export function buildTrackScene(
   track: CompiledTrack,
   maxAnisotropy: number,
   weather: WeatherPreset = getDefaultWeatherForTheme(track.def.theme),
+  isSoftwareGl = false,
 ): BuiltTrackScene {
   const group = new THREE.Group();
   let disposed = false;
@@ -696,21 +711,37 @@ export function buildTrackScene(
   const sceneryLodChunks: SceneryLodChunk[] = [];
   group.userData.sceneryLodChunks = sceneryLodChunks;
 
+  const lampBulbMats: THREE.MeshStandardMaterial[] = [];
+  const cityWindowMats: THREE.MeshStandardMaterial[] = [];
+  const lightPostPositions: Array<{ x: number; y: number; z: number; rotY: number }> = [];
+  const waters: Water[] = [];
+  const oceanMat: THREE.MeshStandardMaterial | null = null;
+  let boostMat: THREE.MeshStandardMaterial | null = null;
+
   const terrainTex = getBiomeTerrainTexture(track.def.theme, maxAnisotropy);
   const asphaltTex = getAsphaltRoadTexture(maxAnisotropy);
   const concreteTex = getConcreteBarrierTexture(maxAnisotropy);
 
-  // 0. Real Atmospheric Sky Dome (Sky.js for Sunny, Overcast storm dome for Rainy, Starfield dome for Night)
-  addSkyEnvironment(group, palette);
+  const trackOuterRadius = computeTrackOuterRadius(track.samples);
+  const waterSunDir = new THREE.Vector3(...palette.sunDirection).normalize();
+  const waterAppearance = resolveWaterAppearance(track.def.theme, palette.weather);
+  const ringWaterInnerRadius =
+    track.def.theme === 'coastal'
+      ? Math.max(235, trackOuterRadius + 34)
+      : track.def.theme === 'midnight'
+        ? Math.max(245, trackOuterRadius + 38)
+        : Number.POSITIVE_INFINITY;
 
   // 1. Extended Ground Terrain with biome-matched real photorealistic surface texture
-  const terrainGeo = new THREE.CircleGeometry(750, 36);
+  const terrainRadius = Number.isFinite(ringWaterInnerRadius) ? ringWaterInnerRadius + 1.5 : 750;
+  const terrainGeo = new THREE.CircleGeometry(terrainRadius, 48);
   terrainGeo.rotateX(-Math.PI * 0.5);
   const terrainMat = new THREE.MeshStandardMaterial({
     color: palette.terrainColor,
     map: terrainTex,
-    roughness: palette.hasRain ? 0.65 : 0.94,
-    metalness: palette.hasRain ? 0.08 : 0.02,
+    roughness: palette.hasRain ? 0.68 : 0.94,
+    metalness: palette.hasRain ? 0.06 : 0.02,
+    envMapIntensity: 0.35,
   });
   terrainMat.userData.sharedEnvTex = true;
   const terrain = new THREE.Mesh(terrainGeo, terrainMat);
@@ -718,42 +749,85 @@ export function buildTrackScene(
   terrain.receiveShadow = true;
   group.add(terrain);
 
-  // Coastal Ocean Rim: expansive reflective turquoise sea encircling coastal highway cliffs
-  if (track.def.theme === 'coastal') {
-    const oceanGeo = new THREE.RingGeometry(245, 760, 40);
-    oceanGeo.rotateX(-Math.PI * 0.5);
-    const oceanMat = new THREE.MeshStandardMaterial({
-      color:
-        palette.weather === 'rainy'
-          ? 0x2c5670
-          : palette.weather === 'cloudy'
-            ? 0x1e4d6b
-            : palette.weather === 'foggy'
-              ? 0x3b637a
-              : palette.weather === 'snowy'
-                ? 0x4c7c99
-                : 0x0c7fa8,
-      roughness: 0.16,
-      metalness: 0.42,
-      envMapIntensity: 1.15,
+  // Water bodies via Three.js Water.js: coastal ocean, midnight marina harbor, and safe alpine/sakura ponds
+  const waterPockets: SafeWaterPocket[] =
+    track.def.theme === 'alpine' || track.def.theme === 'sakura'
+      ? findSafeWaterPockets({
+          samples: track.samples,
+          roadWidth: track.def.roadWidth,
+          elevScale,
+          placedProps: track.def.placedProps,
+          maxPockets: 2,
+          minRadius: 17,
+          maxRadius: 27,
+        })
+      : [];
+
+  if (Number.isFinite(ringWaterInnerRadius)) {
+    const seaGeo = new THREE.RingGeometry(ringWaterInnerRadius, 760, 48);
+    const seaWater = createReflectiveWater(seaGeo, {
+      sunDirection: waterSunDir,
+      sunColor: palette.sunColor,
+      waterColor: waterAppearance.waterColorHex,
+      distortionScale: waterAppearance.distortionScale,
+      rippleSize: waterAppearance.rippleSize,
+      alpha: 1.0,
+      fog: true,
+      isSoftwareGl,
     });
-    const ocean = new THREE.Mesh(oceanGeo, oceanMat);
-    ocean.position.y = 0.014;
-    ocean.receiveShadow = true;
-    group.add(ocean);
+    seaWater.position.y = 0.016;
+    group.add(seaWater);
+    waters.push(seaWater);
+  } else if (waterPockets.length > 0) {
+    const rimMat = new THREE.MeshStandardMaterial({
+      color: track.def.theme === 'sakura' ? 0x4d4347 : 0x4b554e,
+      roughness: 0.94,
+      metalness: 0.02,
+    });
+    for (const pocket of waterPockets) {
+      const rimGeo = new THREE.RingGeometry(Math.max(4, pocket.radius - 0.8), pocket.radius + 2.4, 36);
+      rimGeo.rotateX(-Math.PI * 0.5);
+      const rimMesh = new THREE.Mesh(rimGeo, rimMat);
+      rimMesh.position.set(pocket.x, 0.016, pocket.z);
+      rimMesh.receiveShadow = true;
+      group.add(rimMesh);
+
+      const pondGeo = new THREE.CircleGeometry(pocket.radius, 36);
+      const pondWater = createReflectiveWater(pondGeo, {
+        sunDirection: waterSunDir,
+        sunColor: palette.sunColor,
+        waterColor: waterAppearance.waterColorHex,
+        distortionScale: waterAppearance.distortionScale,
+        rippleSize: waterAppearance.rippleSize,
+        alpha: 0.95,
+        fog: true,
+        isSoftwareGl,
+      });
+      pondWater.position.set(pocket.x, 0.025, pocket.z);
+      group.add(pondWater);
+      waters.push(pondWater);
+    }
   }
 
-  // 2. Main Asphalt Road Ribbon with real motorsport tarmac texture + micro-relief bump + wet/dry surface roughness
+  // 2. Main Asphalt Road Ribbon with real motorsport tarmac texture + micro-relief bump + dynamic wet/puddle shader
+  const roadWeatherUniforms: RoadWeatherUniforms = {
+    uWetness: { value: palette.roadWetness },
+    uPuddleStrength: { value: palette.puddleIntensity },
+    uTime: { value: 0 },
+    uSnowCover: { value: palette.snowCover },
+  };
   const asphaltBump = createAsphaltMicroBumpTexture(maxAnisotropy);
   const roadGeo = buildRibbonGeometry(track, -halfW, halfW, 0.025, 0.14, Math.max(2, Math.round(track.def.roadWidth / 7)));
   const roadMat = new THREE.MeshStandardMaterial({
     color: palette.roadColor,
     map: asphaltTex,
     bumpMap: asphaltBump,
-    bumpScale: palette.hasRain ? 0.02 : 0.035,
+    bumpScale: palette.hasRain ? 0.018 : 0.034,
     roughness: palette.roadRoughness,
     metalness: palette.roadMetalness,
+    envMapIntensity: palette.roadEnvIntensity,
   });
+  attachWetPuddleRoadShader(roadMat, roadWeatherUniforms);
   roadMat.userData.sharedEnvTex = true;
   const roadMesh = new THREE.Mesh(roadGeo, roadMat);
   roadMesh.receiveShadow = true;
@@ -828,10 +902,11 @@ export function buildTrackScene(
   // 4. Continuous Concrete & Armco Guardrail Barriers along outer boundaries
   const barrierOffset = halfW + 4.35;
   const barrierMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
+    color: 0xd0d8e2,
     map: concreteTex,
-    roughness: 0.62,
-    metalness: 0.22,
+    roughness: 0.68,
+    metalness: 0.18,
+    envMapIntensity: 0.35,
     side: THREE.DoubleSide,
   });
   barrierMat.userData.sharedEnvTex = true;
@@ -980,11 +1055,11 @@ export function buildTrackScene(
   });
 
   for (const [modelId, list] of tracksideBatches.entries()) {
-    addInstancedGlbProps(group, modelId, list, false, sceneryLodChunks);
+    addInstancedGlbProps(group, modelId, list, true, sceneryLodChunks);
   }
 
-  // Stadium Light Posts via InstancedMesh along the track (dense in Night & Rainy weather or Midnight track)
-  const lightPostCount = palette.lightPostCount;
+  // Stadium Light Posts via InstancedMesh along the track (26 evenly spaced posts ready for smooth weather switches)
+  const lightPostCount = 26;
   const lightPostPlacements: SceneryPlacement[] = [];
   for (let i = 0; i < lightPostCount; i++) {
     const t = i / lightPostCount;
@@ -994,19 +1069,45 @@ export function buildTrackScene(
     const lat = side * (halfW + 5.9);
     const px = s.x + s.nx * lat;
     const pz = s.z + s.nz * lat;
+    const py = sampleTrackSurfaceElevation(px, pz, track, t);
     lightPostPlacements.push({
       x: px,
-      y: sampleTrackSurfaceElevation(px, pz, track, t),
+      y: py,
       z: pz,
       scale: 1,
       rotY: yaw,
     });
+    lightPostPositions.push({
+      x: s.x + s.nx * (side * (halfW + 1.8)),
+      y: py,
+      z: s.z + s.nz * (side * (halfW + 1.8)),
+      rotY: yaw,
+    });
   }
-  addInstancedGlbProps(group, 'light_post', lightPostPlacements, false, sceneryLodChunks);
+  addInstancedGlbProps(group, 'light_post', lightPostPlacements, true, sceneryLodChunks);
+
+  // Collect shared bulb & skyscraper window materials for WeatherController dynamic illumination
+  const lightAsset = getEnvAsset('light_post');
+  if (lightAsset) {
+    for (const part of lightAsset.parts) {
+      if (part.material.userData?.isLampBulb) {
+        lampBulbMats.push(part.material as THREE.MeshStandardMaterial);
+      }
+    }
+  }
+  for (const cityId of ['skyscraper_a', 'skyscraper_b', 'skyscraper_c', 'building_a'] as const) {
+    const cityAsset = getEnvAsset(cityId);
+    if (!cityAsset) continue;
+    for (const part of cityAsset.parts) {
+      if (part.material.userData?.isCityWindow) {
+        cityWindowMats.push(part.material as THREE.MeshStandardMaterial);
+      }
+    }
+  }
 
   // 6. Boost Pads along track (2 InstancedMeshes total)
   if (track.def.boostPads.length > 0) {
-    const boostMat = new THREE.MeshStandardMaterial({
+    boostMat = new THREE.MeshStandardMaterial({
       color: 0x0ea5e9,
       emissive: 0x0ea5e9,
       emissiveIntensity: 1.15,
@@ -1080,6 +1181,9 @@ export function buildTrackScene(
     const sakuraItems = generateSakuraSceneryPlacements(track, liveFootprints);
     const byModel = new Map<SakuraModelKey, SceneryPlacement[]>();
     for (const item of sakuraItems) {
+      if (waterPockets.some((wp) => Math.hypot(item.x - wp.x, item.z - wp.z) < wp.radius + 6)) {
+        continue;
+      }
       let list = byModel.get(item.modelId);
       if (!list) {
         list = [];
@@ -1104,17 +1208,23 @@ export function buildTrackScene(
       }
     }
   } else {
-    // Original general scenery placement pattern.
+    // General scenery placement pattern (keeps track corridor, placed props, and water bodies clear)
     let attempt = 0;
+    const maxLandRadius = Number.isFinite(ringWaterInnerRadius) ? ringWaterInnerRadius - 8 : 275;
 
-    while (placements.length < 96 && attempt < 950) {
+    while (placements.length < 108 && attempt < 1100) {
       attempt++;
 
       const angle = (attempt * 2.39996) % (Math.PI * 2);
-      const radius = 34 + ((attempt * 23.7) % 245);
+      const span = Math.max(40, maxLandRadius - 34);
+      const radius = 34 + ((attempt * 23.7) % span);
 
       const px = Math.cos(angle) * radius;
       const pz = Math.sin(angle) * radius;
+
+      if (waterPockets.some((wp) => Math.hypot(px - wp.x, pz - wp.z) < wp.radius + 6)) {
+        continue;
+      }
 
       let minDistSq = Infinity;
 
@@ -1158,188 +1268,183 @@ export function buildTrackScene(
     }
   }
 
+  const placeWithFallback = (
+    primaryId: EnvModelId,
+    fallbackId: EnvModelId,
+    list: SceneryPlacement[],
+    castShadows = false,
+  ) => {
+    if (list.length === 0) return;
+    if (!addInstancedGlbProps(group, primaryId, list, castShadows, sceneryLodChunks)) {
+      addInstancedGlbProps(group, fallbackId, list, castShadows, sceneryLodChunks);
+    }
+  };
+
   if (placements.length > 0) {
     // ---------------------------------------------------------
-    // ALPINE
+    // ALPINE (actively mixes spruce, tall pine, round pine, lowpoly tree, stylized rocks & large rocks)
     // ---------------------------------------------------------
     if (track.def.theme === 'alpine') {
       const spruceTrees: SceneryPlacement[] = [];
+      const tallPines: SceneryPlacement[] = [];
+      const roundPines: SceneryPlacement[] = [];
       const lowPolyTrees: SceneryPlacement[] = [];
-      const rocks: SceneryPlacement[] = [];
+      const stylizedRocks: SceneryPlacement[] = [];
+      const largeRocks: SceneryPlacement[] = [];
 
       placements.forEach((pl, idx) => {
-        const mod = idx % 5;
-
-        if (mod === 0 || mod === 2 || mod === 4) {
-          spruceTrees.push({
-            x: pl.x,
-            z: pl.z,
-            scale: pl.scale,
-            rotY: pl.rot,
-          });
-        } else if (mod === 1) {
-          lowPolyTrees.push({
-            x: pl.x,
-            z: pl.z,
-            scale: pl.scale * 0.92,
-            rotY: pl.rot,
-          });
-        } else {
-          rocks.push({
-            x: pl.x + Math.cos(pl.rot) * 2.8,
-            z: pl.z + Math.sin(pl.rot) * 2.8,
+        const mod = idx % 10;
+        if (mod === 0 || mod === 4 || mod === 8) {
+          spruceTrees.push({ x: pl.x, z: pl.z, scale: pl.scale, rotY: pl.rot });
+        } else if (mod === 1 || mod === 6) {
+          tallPines.push({ x: pl.x, z: pl.z, scale: pl.scale * 0.92, rotY: pl.rot });
+        } else if (mod === 2 || mod === 7) {
+          roundPines.push({ x: pl.x, z: pl.z, scale: pl.scale * 0.94, rotY: pl.rot });
+        } else if (mod === 5) {
+          lowPolyTrees.push({ x: pl.x, z: pl.z, scale: pl.scale * 0.92, rotY: pl.rot });
+        } else if (mod === 3) {
+          stylizedRocks.push({
+            x: pl.x + Math.cos(pl.rot) * 2.4,
+            z: pl.z + Math.sin(pl.rot) * 2.4,
             scale: pl.scale * 1.1,
             rotY: pl.rot * 0.7,
+          });
+        } else {
+          largeRocks.push({
+            x: pl.x + Math.cos(pl.rot) * 2.4,
+            z: pl.z + Math.sin(pl.rot) * 2.4,
+            scale: pl.scale * 1.15,
+            rotY: pl.rot * 0.9,
           });
         }
       });
 
-      const hasSpruce = addInstancedGlbProps(
-        group,
-        'env_spruce_trees',
-        spruceTrees,
-      );
-
-      const hasLowPoly = addInstancedGlbProps(
-        group,
-        'env_lowpoly_tree',
-        lowPolyTrees,
-      );
-
-      const hasRocks = addInstancedGlbProps(
-        group,
-        'env_stylized_rocks',
-        rocks,
-      );
-
-      if (!hasSpruce) {
-        addInstancedGlbProps(group, 'pine_tall_a', spruceTrees);
-      }
-
-      if (!hasLowPoly) {
-        addInstancedGlbProps(group, 'pine_round', lowPolyTrees);
-      }
-
-      if (!hasRocks) {
-        addInstancedGlbProps(group, 'rock_large', rocks);
-      }
+      placeWithFallback('env_spruce_trees', 'pine_tall_a', spruceTrees, true);
+      placeWithFallback('pine_tall_a', 'env_spruce_trees', tallPines, true);
+      placeWithFallback('pine_round', 'env_lowpoly_tree', roundPines, true);
+      placeWithFallback('env_lowpoly_tree', 'pine_round', lowPolyTrees, true);
+      placeWithFallback('env_stylized_rocks', 'rock_large', stylizedRocks, true);
+      placeWithFallback('rock_large', 'env_stylized_rocks', largeRocks, true);
     }
 
     // ---------------------------------------------------------
-    // SUNSET
+    // SUNSET (actively mixes dry trees, dry grass, tall & short cacti, canyon rocks, and perimeter canyon cliffs)
     // ---------------------------------------------------------
     else if (track.def.theme === 'sunset') {
       const dryTrees: SceneryPlacement[] = [];
       const dryGrass: SceneryPlacement[] = [];
+      const tallCacti: SceneryPlacement[] = [];
+      const shortCacti: SceneryPlacement[] = [];
       const canyonRocks: SceneryPlacement[] = [];
+      const canyonCliffs: SceneryPlacement[] = [];
 
       placements.forEach((pl, idx) => {
-        const mod = idx % 5;
-
-        if (mod === 0 || mod === 2) {
-          dryTrees.push({
-            x: pl.x,
-            z: pl.z,
-            scale: pl.scale * 0.95,
-            rotY: pl.rot,
-          });
-        } else if (mod === 1 || mod === 4) {
-          dryGrass.push({
-            x: pl.x,
-            z: pl.z,
-            scale: pl.scale * 0.85,
-            rotY: pl.rot,
-          });
+        const mod = idx % 10;
+        if (mod === 0 || mod === 5) {
+          dryTrees.push({ x: pl.x, z: pl.z, scale: pl.scale * 0.95, rotY: pl.rot });
+        } else if (mod === 1 || mod === 6) {
+          tallCacti.push({ x: pl.x, z: pl.z, scale: pl.scale * 0.96, rotY: pl.rot });
+        } else if (mod === 2 || mod === 7) {
+          shortCacti.push({ x: pl.x, z: pl.z, scale: pl.scale * 0.96, rotY: pl.rot });
+        } else if (mod === 3 || mod === 8) {
+          dryGrass.push({ x: pl.x, z: pl.z, scale: pl.scale * 0.88, rotY: pl.rot });
         } else {
-          canyonRocks.push({
-            x: pl.x,
-            z: pl.z,
-            scale: pl.scale * 1.1,
-            rotY: pl.rot,
-          });
+          const distFromOrigin = Math.hypot(pl.x, pl.z);
+          if (idx % 20 === 9 || distFromOrigin > 145) {
+            canyonCliffs.push({ x: pl.x, z: pl.z, scale: pl.scale * 1.15, rotY: pl.rot });
+          } else {
+            canyonRocks.push({ x: pl.x, z: pl.z, scale: pl.scale * 1.1, rotY: pl.rot });
+          }
         }
       });
 
-      const hasDryTrees = addInstancedGlbProps(
-        group,
-        'env_dry_tree',
-        dryTrees,
-      );
-
-      const hasDryGrass = addInstancedGlbProps(
-        group,
-        'env_dry_grass',
-        dryGrass,
-      );
-
-      const hasCanyonRocks = addInstancedGlbProps(
-        group,
-        'canyon_rock',
-        canyonRocks,
-      );
-
-      if (!hasDryTrees) {
-        addInstancedGlbProps(group, 'cactus_tall', dryTrees);
+      // Frame the outer canyon mesa horizon with cliff formations clear of the track
+      const cliffRingCount = 14;
+      const cliffRadius = Math.max(185, trackOuterRadius + 46);
+      for (let i = 0; i < cliffRingCount; i++) {
+        const a = (i / cliffRingCount) * Math.PI * 2 + 0.18;
+        const r = cliffRadius + ((i * 19) % 34);
+        const cx = Math.cos(a) * r;
+        const cz = Math.sin(a) * r;
+        let safe = true;
+        for (let k = 0; k < track.samples.length; k += 4) {
+          const s = track.samples[k];
+          if (Math.hypot(cx - s.x, cz - s.z) < halfW + 30) {
+            safe = false;
+            break;
+          }
+        }
+        if (safe) {
+          canyonCliffs.push({ x: cx, z: cz, scale: 1.25 + (i % 3) * 0.2, rotY: a + Math.PI * 0.5 });
+        }
       }
 
-      if (!hasDryGrass) {
-        addInstancedGlbProps(group, 'cactus_short', dryGrass);
-      }
-
-      if (!hasCanyonRocks) {
-        addInstancedGlbProps(group, 'canyon_cliff', canyonRocks);
-      }
+      placeWithFallback('env_dry_tree', 'cactus_tall', dryTrees);
+      placeWithFallback('cactus_tall', 'env_dry_tree', tallCacti);
+      placeWithFallback('cactus_short', 'env_dry_grass', shortCacti);
+      placeWithFallback('env_dry_grass', 'cactus_short', dryGrass);
+      placeWithFallback('canyon_rock', 'canyon_cliff', canyonRocks);
+      placeWithFallback('canyon_cliff', 'canyon_rock', canyonCliffs);
     }
 
     // ---------------------------------------------------------
-    // COASTAL
+    // COASTAL (actively mixes palms, tall pines, round pines, stylized/large rocks & headland cliffs on shore inside the Water.js ocean)
     // ---------------------------------------------------------
     else if (track.def.theme === 'coastal') {
       const palms: SceneryPlacement[] = [];
-      const rocks: SceneryPlacement[] = [];
+      const tallPines: SceneryPlacement[] = [];
+      const roundPines: SceneryPlacement[] = [];
+      const stylizedRocks: SceneryPlacement[] = [];
+      const largeRocks: SceneryPlacement[] = [];
+      const cliffs: SceneryPlacement[] = [];
 
       placements.forEach((pl, idx) => {
-        if (idx % 4 === 0) {
-          rocks.push({
-            x: pl.x,
-            z: pl.z,
-            scale: pl.scale * 1.15,
-            rotY: pl.rot,
-          });
+        const mod = idx % 12;
+        if (mod === 0 || mod === 6) {
+          stylizedRocks.push({ x: pl.x, z: pl.z, scale: pl.scale * 1.15, rotY: pl.rot });
+        } else if (mod === 3) {
+          largeRocks.push({ x: pl.x, z: pl.z, scale: pl.scale * 1.15, rotY: pl.rot });
+        } else if (mod === 9 && Math.hypot(pl.x, pl.z) > 125) {
+          cliffs.push({ x: pl.x, z: pl.z, scale: pl.scale * 0.95, rotY: pl.rot });
+        } else if (mod === 2 || mod === 7) {
+          tallPines.push({ x: pl.x, z: pl.z, scale: pl.scale * 0.9, rotY: pl.rot });
+        } else if (mod === 5) {
+          roundPines.push({ x: pl.x, z: pl.z, scale: pl.scale * 0.92, rotY: pl.rot });
         } else {
-          palms.push({
-            x: pl.x,
-            z: pl.z,
-            scale: pl.scale * 0.95,
-            rotY: pl.rot,
-          });
+          palms.push({ x: pl.x, z: pl.z, scale: pl.scale * 0.96, rotY: pl.rot });
         }
       });
 
-      const hasPalms = addInstancedGlbProps(
-        group,
-        'env_palm_tree',
-        palms,
-      );
-
-      const hasRocks = addInstancedGlbProps(
-        group,
-        'env_stylized_rocks',
-        rocks,
-      );
-
-      if (!hasPalms) {
-        addInstancedGlbProps(group, 'pine_tall_a', palms);
+      // Add a few headland cliffs bordering the coastal Water.js shoreline
+      const shoreRadius = Math.max(170, ringWaterInnerRadius - 14);
+      for (let i = 0; i < 8; i++) {
+        const a = (i / 8) * Math.PI * 2 + 0.35;
+        const cx = Math.cos(a) * shoreRadius;
+        const cz = Math.sin(a) * shoreRadius;
+        let safe = true;
+        for (let k = 0; k < track.samples.length; k += 4) {
+          const s = track.samples[k];
+          if (Math.hypot(cx - s.x, cz - s.z) < halfW + 26) {
+            safe = false;
+            break;
+          }
+        }
+        if (safe) {
+          cliffs.push({ x: cx, z: cz, scale: 1.05 + (i % 2) * 0.25, rotY: a + Math.PI });
+        }
       }
 
-      if (!hasRocks) {
-        addInstancedGlbProps(group, 'rock_large', rocks);
-      }
+      placeWithFallback('env_palm_tree', 'pine_tall_a', palms, true);
+      placeWithFallback('pine_tall_a', 'env_palm_tree', tallPines, true);
+      placeWithFallback('pine_round', 'env_palm_tree', roundPines, true);
+      placeWithFallback('env_stylized_rocks', 'rock_large', stylizedRocks, true);
+      placeWithFallback('rock_large', 'env_stylized_rocks', largeRocks, true);
+      placeWithFallback('canyon_cliff', 'rock_large', cliffs, true);
     }
 
     // ---------------------------------------------------------
     // MIDNIGHT MARINA
-    // Original assets ONLY. No new Marine GLBs.
+    // Original skyscrapers & harbor towers encircling the Water.js marina
     // ---------------------------------------------------------
     else if (track.def.theme === 'midnight') {
       const skyscraperA: SceneryPlacement[] = [];
@@ -1368,29 +1473,10 @@ export function buildTrackScene(
         }
       });
 
-      addInstancedGlbProps(
-        group,
-        'skyscraper_a',
-        skyscraperA,
-      );
-
-      addInstancedGlbProps(
-        group,
-        'skyscraper_b',
-        skyscraperB,
-      );
-
-      addInstancedGlbProps(
-        group,
-        'skyscraper_c',
-        skyscraperC,
-      );
-
-      addInstancedGlbProps(
-        group,
-        'building_a',
-        buildings,
-      );
+      addInstancedGlbProps(group, 'skyscraper_a', skyscraperA, true);
+      addInstancedGlbProps(group, 'skyscraper_b', skyscraperB, true);
+      addInstancedGlbProps(group, 'skyscraper_c', skyscraperC, true);
+      addInstancedGlbProps(group, 'building_a', buildings, true);
     }
 
     // ---------------------------------------------------------
@@ -1628,10 +1714,13 @@ export function buildTrackScene(
 
   const dispose = () => {
     disposed = true;
+    for (const water of waters) {
+      disposeReflectiveWater(water);
+    }
     group.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh || (obj as THREE.InstancedMesh).isInstancedMesh || (obj as THREE.Points).isPoints) {
         const m = obj as THREE.Mesh;
-        if (m.userData.sharedCustomEnv) return;
+        if (m.userData.sharedCustomEnv || m.userData.isProceduralWater) return;
         if (!m.userData.sharedEnvGeo) {
           m.geometry?.dispose();
         }
@@ -1688,5 +1777,18 @@ export function buildTrackScene(
     }
   };
 
-  return { group, palette, obstacleMeshes, updateLod, setLowDetailMode, dispose };
+  const weatherBindings: TrackWeatherBindings = {
+    theme: track.def.theme,
+    oceanMat,
+    waters,
+    terrainMat,
+    roadMat,
+    roadWeatherUniforms,
+    boostMat,
+    lampBulbMats,
+    cityWindowMats,
+    lightPostPositions,
+  };
+
+  return { group, palette, obstacleMeshes, weatherBindings, updateLod, setLowDetailMode, dispose };
 }

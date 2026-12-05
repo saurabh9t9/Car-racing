@@ -73,6 +73,7 @@ import {
   warmUpEnvTextures,
 } from './envAssets';
 import { buildTrackScene, type BuiltTrackScene } from './trackBuilder';
+import { WeatherController } from './WeatherController';
 import { type PerformanceTelemetrySnapshot } from '../shared/perfTelemetry';
 import { PerformanceMonitor } from './performanceMonitor';
 
@@ -96,36 +97,12 @@ export interface HudTelemetry {
   recentRamBanner: string | null;
 }
 
-interface Particle {
-  active: boolean;
-  x: number;
-  y: number;
-  z: number;
-  vx: number;
-  vy: number;
-  vz: number;
-  life: number;
-  maxLife: number;
-  scale: number;
-  color: THREE.Color;
-}
-
-const MAX_PARTICLES = 180;
-const RAIN_DROP_COUNT = 260;
 const BOT_NAMES = ['Vortex', 'Kestrel', 'Apex-9', 'Drifter', 'Torque'];
-const BOT_FLEET_IDS = [
-  'bmw_m3_gtr_e46',
-  'mclaren_650s_gt3_2015',
-  'cadillac_ctsv_2004',
-  'panoz_gtr1_1997',
-  'ferrari_sf26_2026',
-  'audi_r8c_1999',
-];
 
 // Pre-allocated scratch math helpers (Zero GC inside render loop)
 const _v3A = new THREE.Vector3();
 const _v3B = new THREE.Vector3();
-const _dummy = new THREE.Object3D();
+const _v3C = new THREE.Vector3();
 
 export class RaceEngine {
   private container: HTMLElement;
@@ -134,6 +111,7 @@ export class RaceEngine {
   private camera: THREE.PerspectiveCamera;
   private keyLight: THREE.DirectionalLight;
   private hemiLight: THREE.HemisphereLight;
+  private weatherController: WeatherController;
   private isSoftwareGl: boolean;
   private performanceMonitor: PerformanceMonitor;
   private graphicsQuality: GraphicsQuality = loadGraphicsQuality();
@@ -148,8 +126,6 @@ export class RaceEngine {
   };
   private adaptiveFrameCount = 0;
   private adaptiveWindowStart = performance.now();
-  private activeParticleCount = MAX_PARTICLES;
-  private activeRainCount = RAIN_DROP_COUNT;
   private contextLost = false;
 
   private mode: EngineMode = 'title';
@@ -227,13 +203,6 @@ export class RaceEngine {
   };
   private bufferedDash: -1 | 0 | 1 = 0;
   private dashBufferTimer = 0;
-
-  // Pooled particles & weather rain streaks
-  private particles: Particle[] = [];
-  private particleIdx = 0;
-  private particleMesh: THREE.InstancedMesh;
-  private rainMesh: THREE.InstancedMesh;
-  private rainOffsets = new Float32Array(RAIN_DROP_COUNT * 4);
 
   // Callbacks
   private onHudUpdate: (hud: HudTelemetry) => void;
@@ -318,7 +287,7 @@ export class RaceEngine {
     this.camera = new THREE.PerspectiveCamera(
       65,
       (container.clientWidth || 1280) / (container.clientHeight || 720),
-      0.5,
+      0.2,
       1500,
     );
 
@@ -348,51 +317,28 @@ export class RaceEngine {
     this.scene.add(this.keyLight);
     this.scene.add(this.keyLight.target);
 
-    // Pooled InstancedMesh particles
-    const pGeo = new THREE.BoxGeometry(0.42, 0.42, 0.42);
-    const pMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
-    this.particleMesh = new THREE.InstancedMesh(pGeo, pMat, MAX_PARTICLES);
-    this.particleMesh.frustumCulled = false;
-    this.scene.add(this.particleMesh);
-    for (let i = 0; i < MAX_PARTICLES; i++) {
-      this.particles.push({
-        active: false,
-        x: 0,
-        y: -999,
-        z: 0,
-        vx: 0,
-        vy: 0,
-        vz: 0,
-        life: 0,
-        maxLife: 1,
-        scale: 0,
-        color: new THREE.Color(0xffffff),
-      });
-      _dummy.position.set(0, -999, 0);
-      _dummy.scale.set(0, 0, 0);
-      _dummy.updateMatrix();
-      this.particleMesh.setMatrixAt(i, _dummy.matrix);
-      this.particleMesh.setColorAt(i, this.particles[i].color);
-    }
-
-    // Pooled InstancedMesh rain streaks (toggled cleanly by weather preset)
-    const rainGeo = new THREE.BoxGeometry(0.035, 1.05, 0.035);
-    const rainMat = new THREE.MeshBasicMaterial({
-      color: 0xcbe4ff,
-      transparent: true,
-      opacity: 0.42,
-      depthWrite: false,
+    // Centralized WeatherController (procedural sky, clouds, lighting, fog, rain/snow, post-processing)
+    this.weatherController = new WeatherController({
+      renderer: this.renderer,
+      scene: this.scene,
+      camera: this.camera,
+      hemiLight: this.hemiLight,
+      keyLight: this.keyLight,
+      initialTheme: this.currentTrackDef.theme,
+      initialWeather: this.currentWeather,
+      graphicsProfile: initProfile,
+      isSoftwareGl: this.isSoftwareGl,
+      onLightningStrike: () => {
+        if (!this.paused && this.mode !== 'garage' && !this.suspended && !this.disposed) {
+          soundEngine.playThunder();
+        }
+      },
     });
-    this.rainMesh = new THREE.InstancedMesh(rainGeo, rainMat, RAIN_DROP_COUNT);
-    this.rainMesh.frustumCulled = false;
-    this.rainMesh.visible = false;
-    this.scene.add(this.rainMesh);
-    for (let i = 0; i < RAIN_DROP_COUNT; i++) {
-      this.rainOffsets[i * 4] = (Math.random() - 0.5) * 56;
-      this.rainOffsets[i * 4 + 1] = Math.random() * 24;
-      this.rainOffsets[i * 4 + 2] = (Math.random() - 0.5) * 56;
-      this.rainOffsets[i * 4 + 3] = 28 + Math.random() * 14;
-    }
+    this.weatherController.setGraphicsProfile(
+      initProfile,
+      container.clientWidth || 1280,
+      container.clientHeight || 720,
+    );
 
     // Garage pedestal
     this.initGarageStage();
@@ -430,7 +376,7 @@ export class RaceEngine {
   ): Promise<void> {
     await preloadStartupAssets(
       playerCar.modelId,
-      BOT_FLEET_IDS,
+      CAR_MODELS.map((m) => m.id),
       this.isSoftwareGl,
       this.currentTrackDef.theme,
       onProgress,
@@ -706,16 +652,22 @@ for (let y = 4; y < 320; y += step) {
     const rimLight = new THREE.DirectionalLight(0xff7224, 1.4);
     rimLight.position.set(-4, 5.5, -11);
     this.garageGroup.add(rimLight);
+
+    // Cool-white front-quarter studio fill light so dark metallic trims and rims remain crisp
+    const frontFillLight = new THREE.DirectionalLight(0xe2e8f0, 0.95);
+    frontFillLight.position.set(5, 3.8, 7.5);
+    this.garageGroup.add(frontFillLight);
   }
 
   public setWeather(weather: WeatherPreset): void {
     if (this.currentWeather === weather && this.builtTrack) return;
     this.currentWeather = weather;
-    this.loadTrack(this.currentTrackDef, weather);
-    if (this.mode === 'garage' && this.builtTrack) {
-      this.builtTrack.group.visible = false;
-      this.rainMesh.visible = false;
-      this.enterGarageStageLighting();
+    this.weatherController.setWeather(this.currentTrackDef.theme, weather);
+    if (this.mode !== 'garage') {
+      soundEngine.setWeatherAmbience(
+        this.currentWeather,
+        !this.paused && !this.disposed,
+      );
     }
   }
 
@@ -748,8 +700,14 @@ for (let y = 4; y < 320; y += step) {
     }
 
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
-    this.builtTrack = buildTrackScene(this.compiledTrack, maxAniso, this.currentWeather);
+    this.builtTrack = buildTrackScene(
+      this.compiledTrack,
+      maxAniso,
+      this.currentWeather,
+      this.isSoftwareGl,
+    );
     this.scene.add(this.builtTrack.group);
+    this.weatherController.attachTrack(this.builtTrack.weatherBindings);
 
     if (this.mode === 'garage') {
       this.builtTrack.group.visible = false;
@@ -770,27 +728,15 @@ for (let y = 4; y < 320; y += step) {
 
   private restoreTrackLighting(): void {
     if (!this.builtTrack) return;
-    const pal = this.builtTrack.palette;
-    const isSakura = pal.theme === 'sakura';
-    this.scene.background = new THREE.Color(pal.skyColor);
-    this.scene.fog = new THREE.Fog(pal.fogColor, pal.fogNear, pal.fogFar);
+    const isSakura = this.currentTrackDef.theme === 'sakura';
     this.applyGraphicsProfile(isSakura);
-    this.hemiLight.color.setHex(pal.ambientSky);
-    this.hemiLight.groundColor.setHex(pal.ambientGround);
-    this.hemiLight.intensity = pal.hemiIntensity;
-    this.keyLight.color.setHex(pal.sunColor);
-    this.keyLight.intensity = pal.sunIntensity;
-    this.renderer.toneMappingExposure = pal.toneMappingExposure;
-    const [sx, sy, sz] = pal.sunDirection;
-    this.keyLight.position.set(sx * 120, Math.max(25, sy * 140), sz * 120);
-    this.keyLight.target.position.set(0, 0, 0);
-    const d = 42;
+    this.weatherController.setWeather(this.currentTrackDef.theme, this.currentWeather, true);
+    const d = 48;
     this.keyLight.shadow.camera.left = -d;
     this.keyLight.shadow.camera.right = d;
     this.keyLight.shadow.camera.top = d;
     this.keyLight.shadow.camera.bottom = -d;
     this.keyLight.shadow.camera.updateProjectionMatrix();
-    this.rainMesh.visible = pal.hasRain && this.mode !== 'garage';
     soundEngine.setWeatherAmbience(
       this.currentWeather,
       this.mode !== 'garage' && !this.paused && !this.disposed,
@@ -848,9 +794,8 @@ for (let y = 4; y < 320; y += step) {
   }
 
   private pickBotCar(idx: number, excludeModelId?: string): VehicleConfig {
-    const pool = BOT_FLEET_IDS.filter((id) => id !== excludeModelId);
-    const modelId = pool[idx % pool.length] ?? CAR_MODELS[idx % CAR_MODELS.length].id;
-    const spec = CAR_MODELS.find((m) => m.id === modelId) ?? CAR_MODELS[0];
+    const pool = CAR_MODELS.filter((m) => m.id !== excludeModelId);
+    const spec = pool[idx % pool.length] ?? CAR_MODELS[idx % CAR_MODELS.length];
     return {
       modelId: spec.id,
       chassis: spec.chassis,
@@ -906,7 +851,7 @@ for (let y = 4; y < 320; y += step) {
     }
     this.syncVisualCarRigs(0.016);
     this.updateTrackLodImmediate();
-    this.renderer.render(this.scene, this.camera);
+    this.syncWeatherAndRender(0.016, performance.now());
   }
 
   private enterGarageStageLighting(): void {
@@ -985,15 +930,9 @@ for (let y = 4; y < 320; y += step) {
       this.keyLight.shadow.mapSize.set(shadowSize, shadowSize);
     }
     this.builtTrack?.setLowDetailMode(profile.sceneryDistance <= 100);
-    const nextParticleCount = profile.particleCount;
-    for (let i = nextParticleCount; i < this.activeParticleCount; i++) {
-      const particle = this.particles[i];
-      if (particle) particle.active = false;
-    }
-    this.activeParticleCount = nextParticleCount;
-    this.activeRainCount = profile.particleCount <= 70 ? 110 : profile.particleCount <= 110 ? 180 : RAIN_DROP_COUNT;
-    this.particleMesh.count = this.activeParticleCount;
-    this.rainMesh.count = this.activeRainCount;
+    const w = this.container.clientWidth || window.innerWidth || 1280;
+    const h = this.container.clientHeight || window.innerHeight || 720;
+    this.weatherController.setGraphicsProfile(profile, w, h);
   }
 
   private updateAdaptiveQuality(now: number): void {
@@ -1080,7 +1019,6 @@ for (let y = 4; y < 320; y += step) {
 
     this.clearRaceCars();
     if (this.builtTrack) this.builtTrack.group.visible = false;
-    this.rainMesh.visible = false;
     this.garageGroup.visible = true;
     this.enterGarageStageLighting();
 
@@ -1388,7 +1326,7 @@ for (let y = 4; y < 320; y += step) {
     this.recentRamBanner = null;
     this.snapCameraBehindLocal();
     this.updateTrackLodImmediate();
-    this.renderer.render(this.scene, this.camera);
+    this.syncWeatherAndRender(0.016, performance.now());
     soundEngine.startEngine();
   }
 
@@ -1434,7 +1372,7 @@ for (let y = 4; y < 320; y += step) {
     this.elapsedMs = snapshot.elapsedMs;
     this.snapCameraBehindLocal();
     this.updateTrackLodImmediate();
-    this.renderer.render(this.scene, this.camera);
+    this.syncWeatherAndRender(0.016, performance.now());
     soundEngine.startEngine();
   }
 
@@ -1719,6 +1657,9 @@ for (let y = 4; y < 320; y += step) {
   private handleContextRestored = () => {
     this.contextLost = false;
     this.lastTime = performance.now();
+    const w = this.container.clientWidth || window.innerWidth || 1280;
+    const h = this.container.clientHeight || window.innerHeight || 720;
+    this.weatherController.onContextRestored(w, h);
     this.applyGraphicsProfile(this.mode !== 'garage' && this.currentTrackDef.theme === 'sakura');
     this.onContextLostChange?.(false);
     if (!this.disposed) {
@@ -1731,8 +1672,9 @@ for (let y = 4; y < 320; y += step) {
     const h = this.container.clientHeight || window.innerHeight;
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
-    this.applyGraphicsProfile(this.mode !== 'garage' && this.currentTrackDef.theme === 'sakura');
     this.renderer.setSize(w, h);
+    this.weatherController.resize(w, h);
+    this.applyGraphicsProfile(this.mode !== 'garage' && this.currentTrackDef.theme === 'sakura');
   }
 
   private sampleLocalInput(): RaceInput {
@@ -1755,31 +1697,8 @@ for (let y = 4; y < 320; y += step) {
     };
   }
 
-  private spawnParticles(x: number, y: number, z: number, count: number, colorHex: number, speed = 8): void {
-    for (let i = 0; i < count; i++) {
-      const p = this.particles[this.particleIdx];
-      this.particleIdx = (this.particleIdx + 1) % this.activeParticleCount;
-      p.active = true;
-      p.x = x + (Math.random() - 0.5) * 0.8;
-      p.y = y + Math.random() * 0.4;
-      p.z = z + (Math.random() - 0.5) * 0.8;
-      const a = Math.random() * Math.PI * 2;
-      p.vx = Math.cos(a) * speed * (0.4 + Math.random() * 0.7);
-      p.vy = 2 + Math.random() * speed * 0.6;
-      p.vz = Math.sin(a) * speed * (0.4 + Math.random() * 0.7);
-      p.life = 0.25 + Math.random() * 0.35;
-      p.maxLife = p.life;
-      p.scale = 0.4 + Math.random() * 0.55;
-      p.color.setHex(colorHex);
-    }
-  }
-
   private triggerHitEffects(hit: HitEvent): void {
-    const hitY = sampleTrackSurfaceElevation(hit.x, hit.z, this.compiledTrack);
-
     if (hit.kind === 'cone') {
-      this.spawnParticles(hit.x, hitY + 0.55, hit.z, 12, 0xff5a1f, 11);
-      this.spawnParticles(hit.x, hitY + 0.6, hit.z, 6, 0xf8fafc, 9);
       if (hit.victimId === this.localId) {
         this.trauma = Math.min(1, this.trauma + 0.18);
         soundEngine.playRamImpact(0.35);
@@ -1788,8 +1707,6 @@ for (let y = 4; y < 320; y += step) {
     }
 
     if (hit.kind === 'obstacle') {
-      this.spawnParticles(hit.x, hitY + 0.75, hit.z, 16, 0xfbbf24, 13);
-      this.spawnParticles(hit.x, hitY + 0.65, hit.z, 10, 0x94a3b8, 9);
       this.carFlashTimers.set(hit.victimId, 0.08);
       if (hit.victimId === this.localId) {
         this.hitstopTimer = 0.04;
@@ -1802,8 +1719,6 @@ for (let y = 4; y < 320; y += step) {
     }
 
     if (hit.kind === 'prop') {
-      this.spawnParticles(hit.x, hitY + 0.75, hit.z, 16, 0xfbbf24, 13);
-      this.spawnParticles(hit.x, hitY + 0.65, hit.z, 10, 0x94a3b8, 9);
       this.carFlashTimers.set(hit.victimId, 0.08);
       if (hit.victimId === this.localId) {
         this.hitstopTimer = 0.04;
@@ -1815,8 +1730,6 @@ for (let y = 4; y < 320; y += step) {
       return;
     }
 
-    this.spawnParticles(hit.x, hitY + 0.7, hit.z, 18, 0xfbbf24, 14);
-    this.spawnParticles(hit.x, hitY + 0.8, hit.z, 8, 0xff4d2e, 10);
     this.carFlashTimers.set(hit.victimId, 0.065);
 
     if (hit.attackerId === this.localId || hit.victimId === this.localId) {
@@ -1828,42 +1741,6 @@ for (let y = 4; y < 320; y += step) {
         this.recentRamBanner = victim ? `RAMMED ${victim.name.toUpperCase()}!` : 'RAM HIT!';
         this.ramBannerTimer = 1.35;
       }
-    }
-  }
-
-  private updateParticles(dt: number): void {
-    let anyMatrixUpdated = false;
-    let anyColorUpdated = false;
-    for (let i = 0; i < this.activeParticleCount; i++) {
-      const p = this.particles[i];
-      if (!p.active) continue;
-      anyMatrixUpdated = true;
-      p.life -= dt;
-      if (p.life <= 0) {
-        p.active = false;
-        _dummy.position.set(0, -999, 0);
-        _dummy.scale.set(0, 0, 0);
-        _dummy.updateMatrix();
-        this.particleMesh.setMatrixAt(i, _dummy.matrix);
-        continue;
-      }
-      p.vy -= 18 * dt;
-      p.x += p.vx * dt;
-      p.y = Math.max(0.08, p.y + p.vy * dt);
-      p.z += p.vz * dt;
-      const ratio = p.life / p.maxLife;
-      const s = p.scale * ratio;
-      _dummy.position.set(p.x, p.y, p.z);
-      _dummy.rotation.set(p.life * 6, p.life * 4, 0);
-      _dummy.scale.set(s, s, s);
-      _dummy.updateMatrix();
-      this.particleMesh.setMatrixAt(i, _dummy.matrix);
-      this.particleMesh.setColorAt(i, p.color);
-      anyColorUpdated = true;
-    }
-    if (anyMatrixUpdated) this.particleMesh.instanceMatrix.needsUpdate = true;
-    if (anyColorUpdated && this.particleMesh.instanceColor) {
-      this.particleMesh.instanceColor.needsUpdate = true;
     }
   }
 
@@ -1932,13 +1809,28 @@ for (let y = 4; y < 320; y += step) {
         this.carFlashTimers.set(racer.id, nextFt);
         setCarHitFlash(rig, nextFt > 0);
       }
+    }
+  }
 
-      // Emit subtle boost/dash trails
-      if (racer.dashTimer > 0 && Math.random() < 0.6) {
-        this.spawnParticles(racer.x, surfaceY + 0.35, racer.z, 1, 0x38bdf8, 4);
-      } else if (racer.boostTimer > 0 && Math.random() < 0.45) {
-        this.spawnParticles(racer.x, surfaceY + 0.32, racer.z, 1, 0xff4d2e, 3);
-      }
+  private syncWeatherAndRender(dt: number, nowMs: number): void {
+    const focus = this.localRacers.find((r) => r.id === this.localId) ?? this.localRacers[0];
+    if (focus && this.mode !== 'garage') {
+      const py = sampleTrackSurfaceElevation(focus.x, focus.z, this.compiledTrack, focus.trackT);
+      _v3C.set(focus.x, py, focus.z);
+    } else {
+      _v3C.set(0, 0, 0);
+    }
+
+    this.weatherController.update({
+      dt,
+      nowMs,
+      isGarage: this.mode === 'garage',
+      cameraPos: this.camera.position,
+      playerPos: _v3C,
+    });
+
+    if (!this.weatherController.render(dt, this.mode === 'garage')) {
+      this.renderer.render(this.scene, this.camera);
     }
   }
 
@@ -1962,10 +1854,9 @@ for (let y = 4; y < 320; y += step) {
       let botIdx = 0;
       for (const r of this.localRacers) {
         const inp = computeBotInput(r, this.localRacers, this.compiledTrack, botIdx++);
-        stepVehicle(r, { ...inp, dash: 0 }, this.compiledTrack, dt, now, 99);
+        stepVehicle(r, { ...inp, dash: 0 }, this.compiledTrack, dt, now, 99, this.currentWeather);
       }
       this.syncVisualCarRigs(dt);
-      this.updateParticles(dt);
 
       // Smooth scenic camera ahead & right of the lead pack so cars & road frame the right 60%
       const lead = this.localRacers[0];
@@ -2004,10 +1895,6 @@ for (let y = 4; y < 320; y += step) {
       this.stepRaceMode(dt, now);
     }
 
-    if (this.rainMesh.visible) {
-      this.updateRainParticles(dt);
-    }
-
     if (this.builtTrack && now - this.lastSceneryLodUpdateAt >= 200) {
       const referenceRacer =
         this.localRacers.find((racer) => racer.id === this.localId) ?? this.localRacers[0];
@@ -2021,7 +1908,7 @@ for (let y = 4; y < 320; y += step) {
       }
     }
 
-    this.renderer.render(this.scene, this.camera);
+    this.syncWeatherAndRender(dt, now);
     const frameMs = rawDt * 1000;
     reportBackgroundFrameMs(frameMs);
     this.performanceMonitor.recordFrame(
@@ -2060,7 +1947,7 @@ for (let y = 4; y < 320; y += step) {
           this.elapsedMs += dt * 1000;
           const local = this.localRacers.find((r) => r.id === this.localId);
           if (local) {
-            const result = stepVehicle(local, input, this.compiledTrack, dt, this.elapsedMs, this.totalLaps);
+            const result = stepVehicle(local, input, this.compiledTrack, dt, this.elapsedMs, this.totalLaps, this.currentWeather);
             if (result.dashed) soundEngine.playDash();
             if (result.boosted) soundEngine.playBoost();
           }
@@ -2100,7 +1987,7 @@ for (let y = 4; y < 320; y += step) {
             const inp = r.isBot
               ? computeBotInput(r, this.localRacers, this.compiledTrack, botIdx++)
               : playerInput;
-            const res = stepVehicle(r, inp, this.compiledTrack, dt, this.elapsedMs, this.totalLaps);
+            const res = stepVehicle(r, inp, this.compiledTrack, dt, this.elapsedMs, this.totalLaps, this.currentWeather);
             if (r.id === this.localId) {
               if (res.dashed) soundEngine.playDash();
               if (res.boosted) soundEngine.playBoost();
@@ -2160,7 +2047,6 @@ for (let y = 4; y < 320; y += step) {
       }
 
       this.syncVisualCarRigs(dt);
-      this.updateParticles(dt);
     }
 
     // Chase Camera following local car
@@ -2223,15 +2109,6 @@ for (let y = 4; y < 320; y += step) {
         this.camera.fov = this.camFov;
         this.camera.updateProjectionMatrix();
       }
-
-      // Move directional light shadow frustum with local car along biome sun direction
-      const [sx, sy, sz] = this.builtTrack?.palette.sunDirection ?? [0.52, 0.62, 0.42];
-      this.keyLight.position.set(
-        local.x + sx * 100,
-        localSurfaceY + Math.max(25, sy * 120),
-        local.z + sz * 100,
-      );
-      this.keyLight.target.position.set(local.x, localSurfaceY, local.z);
 
       soundEngine.updateEngine(
         speedRatio,
@@ -2299,25 +2176,6 @@ for (let y = 4; y < 320; y += step) {
     this.frameId = window.setTimeout(poll, 0);
   }
 
-  private updateRainParticles(dt: number): void {
-    const cx = this.camera.position.x;
-    const cz = this.camera.position.z;
-    const minRainY = Math.max(0.2, this.camera.position.y - 5.5);
-    for (let i = 0; i < RAIN_DROP_COUNT; i++) {
-      if (i >= this.activeRainCount) break;
-      const base = i * 4;
-      let y = this.rainOffsets[base + 1] - this.rainOffsets[base + 3] * dt;
-      if (y < minRainY || y > minRainY + 26) y = minRainY + 22 + Math.random() * 4;
-      this.rainOffsets[base + 1] = y;
-      _dummy.position.set(cx + this.rainOffsets[base], y, cz + this.rainOffsets[base + 2]);
-      _dummy.rotation.set(0, 0, 0.11);
-      _dummy.scale.set(1, 1, 1);
-      _dummy.updateMatrix();
-      this.rainMesh.setMatrixAt(i, _dummy.matrix);
-    }
-    this.rainMesh.instanceMatrix.needsUpdate = true;
-  }
-
   public dispose(): void {
     this.disposed = true;
     setBackgroundStreamingPaused(true);
@@ -2368,11 +2226,8 @@ for (let y = 4; y < 320; y += step) {
         }
       }
     });
+    this.weatherController.dispose();
     if (this.builtTrack) this.builtTrack.dispose();
-    this.particleMesh.geometry.dispose();
-    (this.particleMesh.material as THREE.Material).dispose();
-    this.rainMesh.geometry.dispose();
-    (this.rainMesh.material as THREE.Material).dispose();
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {
       this.container.removeChild(this.renderer.domElement);

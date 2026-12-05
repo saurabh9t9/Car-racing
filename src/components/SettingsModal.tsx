@@ -173,9 +173,9 @@ export const MusicSettingsSection: React.FC<MusicSettingsSectionProps> = ({
   onToggleMute,
 }) => {
   return (
-    <div className="h-full min-h-0 flex flex-col gap-2.5 sm:gap-3.5">
+    <div className="h-full min-h-0 flex flex-col gap-2 sm:gap-3 short-landscape:gap-1.5">
       {/* Audio Overview + Global Mute Toggle */}
-      <div className="flex items-center justify-between gap-3 rounded-xl glass-panel border border-white/12 px-3 py-2 sm:px-4 sm:py-2.5 shrink-0">
+      <div className="flex items-center justify-between gap-2.5 rounded-xl glass-panel border border-white/12 px-3 py-2 sm:px-4 sm:py-2.5 short-landscape:py-1.5 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
           <Music className="w-4 h-4 text-[#ff922e] shrink-0" />
           <div className="min-w-0">
@@ -183,7 +183,7 @@ export const MusicSettingsSection: React.FC<MusicSettingsSectionProps> = ({
               Audio Channels &amp; Sound Mix
             </div>
             <div className="text-[10px] sm:text-[11px] text-slate-400 truncate">
-              Fine-tune master, engine, effects, and weather soundscape
+              Master, music, engine, effects &amp; weather soundscape
             </div>
           </div>
         </div>
@@ -211,62 +211,62 @@ export const MusicSettingsSection: React.FC<MusicSettingsSectionProps> = ({
         </button>
       </div>
 
-      {/* All 4 Sound Channels */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 short-landscape:grid-cols-2 gap-2 sm:gap-3">
-        {AUDIO_CHANNELS.map((ch) => {
-          const rawValue = audioMix[ch.id];
-          const effectiveValue = muted ? 0 : ch.id === 'master' ? rawValue : rawValue;
-          const displayValue = ch.id === 'master' && muted ? 0 : rawValue;
-          const pct = Math.round(displayValue * 100);
-          const sliderTestId =
-            ch.id === 'master' ? 'settings-volume-slider' : `settings-channel-slider-${ch.id}`;
-          const valueTestId =
-            ch.id === 'master' ? 'settings-volume-value' : `settings-channel-value-${ch.id}`;
+      {/* All 5 Sound Channels (Master full-width + 2x2 grid on tablet/desktop/landscape) */}
+      <div className="flex-1 min-h-0 overflow-y-auto thin-scrollbar pr-0.5">
+        <div className="grid grid-cols-1 min-[420px]:grid-cols-2 sm:grid-cols-2 short-landscape:grid-cols-2 gap-1.5 sm:gap-2.5 short-landscape:gap-1.5">
+          {AUDIO_CHANNELS.map((ch) => {
+            const rawValue = audioMix[ch.id];
+            const effectiveValue = muted ? 0 : rawValue;
+            const displayValue = ch.id === 'master' && muted ? 0 : rawValue;
+            const pct = Math.round(displayValue * 100);
+            const sliderTestId =
+              ch.id === 'master' ? 'settings-volume-slider' : `settings-channel-slider-${ch.id}`;
+            const valueTestId =
+              ch.id === 'master' ? 'settings-volume-value' : `settings-channel-value-${ch.id}`;
+            const isMaster = ch.id === 'master';
 
-          return (
-            <div
-              key={ch.id}
-              className="rounded-xl glass-panel border border-white/12 px-3 py-2 sm:px-3.5 sm:py-3 short-landscape:py-2 flex flex-col justify-between gap-1.5"
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="text-xs sm:text-[13px] font-semibold text-white truncate">
+            return (
+              <div
+                key={ch.id}
+                className={`rounded-xl glass-panel border border-white/12 px-3 py-1.5 sm:px-3.5 sm:py-2.5 short-landscape:px-2.5 short-landscape:py-1.5 flex flex-col justify-between gap-1 ${
+                  isMaster ? 'min-[420px]:col-span-2 sm:col-span-2 short-landscape:col-span-2' : ''
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0 text-[11.5px] sm:text-[13px] short-landscape:text-[11px] font-semibold text-white truncate">
                     {ch.label}
                   </div>
-                  <div className="text-[10px] sm:text-[11px] text-slate-400 truncate">
-                    {ch.description}
-                  </div>
+                  <span
+                    data-testid={valueTestId}
+                    className="text-[11px] sm:text-xs font-mono-num font-bold text-[#ffb238] tabular-nums shrink-0"
+                  >
+                    {pct}%
+                  </span>
                 </div>
-                <span
-                  data-testid={valueTestId}
-                  className="text-xs font-mono-num font-bold text-[#ffb238] tabular-nums shrink-0"
-                >
-                  {pct}%
-                </span>
-              </div>
 
-              <div className="relative h-6 flex items-center">
-                <div className="absolute inset-x-0 h-2 rounded-full bg-white/12 overflow-hidden pointer-events-none">
-                  <div
-                    className="h-full rounded-full bg-gradient-to-r from-[#ff4d2e] via-[#ff7a18] to-[#ffb238]"
-                    style={{ width: `${Math.round(effectiveValue * 100)}%` }}
+                <div className="relative h-5 sm:h-6 short-landscape:h-5 flex items-center">
+                  <div className="absolute inset-x-0 h-2 rounded-full bg-white/12 overflow-hidden pointer-events-none">
+                    <div
+                      className="h-full rounded-full bg-gradient-to-r from-[#ff4d2e] via-[#ff7a18] to-[#ffb238]"
+                      style={{ width: `${Math.round(effectiveValue * 100)}%` }}
+                    />
+                  </div>
+                  <input
+                    type="range"
+                    data-testid={sliderTestId}
+                    min={0}
+                    max={1}
+                    step={0.01}
+                    value={displayValue}
+                    onChange={(e) => onChangeChannelVolume(ch.id, Number(e.target.value))}
+                    aria-label={ch.label}
+                    className="relative z-10 w-full smooth-volume-slider cursor-pointer"
                   />
                 </div>
-                <input
-                  type="range"
-                  data-testid={sliderTestId}
-                  min={0}
-                  max={1}
-                  step={0.01}
-                  value={displayValue}
-                  onChange={(e) => onChangeChannelVolume(ch.id, Number(e.target.value))}
-                  aria-label={ch.label}
-                  className="relative z-10 w-full smooth-volume-slider cursor-pointer"
-                />
               </div>
-            </div>
-          );
-        })}
+            );
+          })}
+        </div>
       </div>
     </div>
   );

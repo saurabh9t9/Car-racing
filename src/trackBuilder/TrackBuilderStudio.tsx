@@ -685,7 +685,10 @@ export const TrackBuilderStudio: React.FC<TrackBuilderStudioProps> = ({
     if (track.points.length < 4) return;
     setStage('edit');
 
-    if (propsList.length === 0 && catalog.some((c) => c.id === 'gantry_arch')) {
+    const defaultGantry =
+      catalog.find((c) => c.id === 'proj_env_race_drag_start_and_finish_line') ??
+      catalog.find((c) => c.category === 'structures');
+    if (propsList.length === 0 && defaultGantry) {
       const curve = buildTrackCurve3D(track);
       const startPos = curve.getPointAt(0);
       const startTan = curve.getTangentAt(0).normalize();
@@ -693,8 +696,8 @@ export const TrackBuilderStudio: React.FC<TrackBuilderStudioProps> = ({
       const scaleFactor = Number((track.width / 14).toFixed(2));
       const gantry: PlacedProp = {
         instanceId: `prop_${Date.now()}`,
-        assetId: 'gantry_arch',
-        name: 'Start Gantry Arch',
+        assetId: defaultGantry.id,
+        name: defaultGantry.name,
         position: [startPos.x, startPos.y + 0.08, startPos.z],
         rotation: [0, yaw, 0],
         scale: [scaleFactor, scaleFactor, scaleFactor],
@@ -965,8 +968,12 @@ export const TrackBuilderStudio: React.FC<TrackBuilderStudioProps> = ({
   );
 
   const handleConvertMountainsToProps = useCallback(() => {
-    const chosenId = environment.mountainAssetId ?? 'mountain_peak';
-    const meta = catalog.find((c) => c.id === chosenId) ?? catalog.find((c) => c.id === 'mountain_peak');
+    const chosenId = environment.mountainAssetId ?? 'proj_env_canyon_cliff';
+    const meta =
+      catalog.find((c) => c.id === chosenId) ??
+      catalog.find((c) => c.id === 'proj_env_canyon_cliff') ??
+      catalog.find((c) => c.id === 'proj_env_rock_large') ??
+      catalog.find((c) => c.category === 'scenery');
     if (!meta) return;
 
     const ringCount = 16;

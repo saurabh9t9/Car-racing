@@ -8,6 +8,12 @@ export interface GraphicsProfile {
   sceneryDistance: number;
   opponentDistance: number;
   particleCount: number;
+  postProcessing: boolean;
+  bloom: boolean;
+  ssao: boolean;
+  cloudLayers: 1 | 2;
+  rainCount: number;
+  headlightLights: boolean;
 }
 
 export const GRAPHICS_PROFILES: Record<GraphicsLevel, GraphicsProfile> = {
@@ -18,30 +24,54 @@ export const GRAPHICS_PROFILES: Record<GraphicsLevel, GraphicsProfile> = {
     sceneryDistance: 95,
     opponentDistance: 80,
     particleCount: 60,
+    postProcessing: false,
+    bloom: false,
+    ssao: false,
+    cloudLayers: 1,
+    rainCount: 90,
+    headlightLights: false,
   },
   MEDIUM: {
     pixelRatioCap: 1.0,
     shadowMapSize: 0,
     shadows: false,
-    sceneryDistance: 130,
+    sceneryDistance: 135,
     opponentDistance: 105,
     particleCount: 95,
+    postProcessing: true,
+    bloom: false,
+    ssao: false,
+    cloudLayers: 1,
+    rainCount: 160,
+    headlightLights: false,
   },
   HIGH: {
     pixelRatioCap: 1.25,
-    shadowMapSize: 512,
+    shadowMapSize: 1024,
     shadows: true,
-    sceneryDistance: 175,
-    opponentDistance: 140,
+    sceneryDistance: 185,
+    opponentDistance: 145,
     particleCount: 140,
+    postProcessing: true,
+    bloom: true,
+    ssao: false,
+    cloudLayers: 2,
+    rainCount: 280,
+    headlightLights: true,
   },
   ULTRA: {
     pixelRatioCap: 1.5,
-    shadowMapSize: 1024,
+    shadowMapSize: 2048,
     shadows: true,
-    sceneryDistance: 240,
-    opponentDistance: 180,
+    sceneryDistance: 250,
+    opponentDistance: 185,
     particleCount: 180,
+    postProcessing: true,
+    bloom: true,
+    ssao: true,
+    cloudLayers: 2,
+    rainCount: 420,
+    headlightLights: true,
   },
 };
 
@@ -61,11 +91,11 @@ export const GRAPHICS_QUALITY_SPECS: readonly GraphicsQualitySpec[] = [
     id: 'AUTO',
     label: 'Auto',
     resolution: 'Adaptive 0.75–1.25x',
-    shadows: 'Dynamic (Off–512px)',
-    scenery: '95–175m LOD',
-    opponents: '80–140m',
+    shadows: 'Dynamic (Off–1024px)',
+    scenery: '95–185m LOD',
+    opponents: '80–145m',
     particles: '60–140 FX',
-    summary: 'Adaptive scale · Targets 60+ FPS · Dynamic LOD & shadows',
+    summary: 'Adaptive scale · Targets 60+ FPS · Dynamic LOD, shadows & color grading',
   },
   {
     id: 'LOW',
@@ -75,7 +105,7 @@ export const GRAPHICS_QUALITY_SPECS: readonly GraphicsQualitySpec[] = [
     scenery: `${GRAPHICS_PROFILES.LOW.sceneryDistance}m Scenery`,
     opponents: `${GRAPHICS_PROFILES.LOW.opponentDistance}m Rivals`,
     particles: `${GRAPHICS_PROFILES.LOW.particleCount} FX`,
-    summary: `${GRAPHICS_PROFILES.LOW.pixelRatioCap.toFixed(1)}x DPR · Shadows Off · ${GRAPHICS_PROFILES.LOW.sceneryDistance}m View · ${GRAPHICS_PROFILES.LOW.opponentDistance}m Rivals · ${GRAPHICS_PROFILES.LOW.particleCount} FX`,
+    summary: `${GRAPHICS_PROFILES.LOW.pixelRatioCap.toFixed(1)}x DPR · Shadows Off · ${GRAPHICS_PROFILES.LOW.sceneryDistance}m View · ${GRAPHICS_PROFILES.LOW.opponentDistance}m Rivals · Fast Pass`,
   },
   {
     id: 'MEDIUM',
@@ -85,7 +115,7 @@ export const GRAPHICS_QUALITY_SPECS: readonly GraphicsQualitySpec[] = [
     scenery: `${GRAPHICS_PROFILES.MEDIUM.sceneryDistance}m Scenery`,
     opponents: `${GRAPHICS_PROFILES.MEDIUM.opponentDistance}m Rivals`,
     particles: `${GRAPHICS_PROFILES.MEDIUM.particleCount} FX`,
-    summary: `${GRAPHICS_PROFILES.MEDIUM.pixelRatioCap.toFixed(1)}x DPR · Shadows Off · ${GRAPHICS_PROFILES.MEDIUM.sceneryDistance}m View · ${GRAPHICS_PROFILES.MEDIUM.opponentDistance}m Rivals · ${GRAPHICS_PROFILES.MEDIUM.particleCount} FX`,
+    summary: `${GRAPHICS_PROFILES.MEDIUM.pixelRatioCap.toFixed(1)}x DPR · ACES Color Grading · ${GRAPHICS_PROFILES.MEDIUM.sceneryDistance}m View · ${GRAPHICS_PROFILES.MEDIUM.particleCount} FX`,
   },
   {
     id: 'HIGH',
@@ -95,7 +125,7 @@ export const GRAPHICS_QUALITY_SPECS: readonly GraphicsQualitySpec[] = [
     scenery: `${GRAPHICS_PROFILES.HIGH.sceneryDistance}m Scenery`,
     opponents: `${GRAPHICS_PROFILES.HIGH.opponentDistance}m Rivals`,
     particles: `${GRAPHICS_PROFILES.HIGH.particleCount} FX`,
-    summary: `${GRAPHICS_PROFILES.HIGH.pixelRatioCap}x DPR · ${GRAPHICS_PROFILES.HIGH.shadowMapSize}px Shadows · ${GRAPHICS_PROFILES.HIGH.sceneryDistance}m View · ${GRAPHICS_PROFILES.HIGH.opponentDistance}m Rivals · ${GRAPHICS_PROFILES.HIGH.particleCount} FX`,
+    summary: `${GRAPHICS_PROFILES.HIGH.pixelRatioCap}x DPR · ${GRAPHICS_PROFILES.HIGH.shadowMapSize}px Shadows · Bloom & Grading · ${GRAPHICS_PROFILES.HIGH.sceneryDistance}m View`,
   },
   {
     id: 'ULTRA',
@@ -105,7 +135,7 @@ export const GRAPHICS_QUALITY_SPECS: readonly GraphicsQualitySpec[] = [
     scenery: `${GRAPHICS_PROFILES.ULTRA.sceneryDistance}m Scenery`,
     opponents: `${GRAPHICS_PROFILES.ULTRA.opponentDistance}m Rivals`,
     particles: `${GRAPHICS_PROFILES.ULTRA.particleCount} FX`,
-    summary: `${GRAPHICS_PROFILES.ULTRA.pixelRatioCap.toFixed(1)}x DPR · ${GRAPHICS_PROFILES.ULTRA.shadowMapSize}px Shadows · ${GRAPHICS_PROFILES.ULTRA.sceneryDistance}m View · ${GRAPHICS_PROFILES.ULTRA.opponentDistance}m Rivals · ${GRAPHICS_PROFILES.ULTRA.particleCount} FX`,
+    summary: `${GRAPHICS_PROFILES.ULTRA.pixelRatioCap.toFixed(1)}x DPR · ${GRAPHICS_PROFILES.ULTRA.shadowMapSize}px Shadows · Full SSAO & Cinematic Bloom`,
   },
 ];
 

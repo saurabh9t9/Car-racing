@@ -20,6 +20,7 @@
     "express": "^4.21.2",
     "jose": "^6.2.18",
     "lucide-react": "^0.546.0",
+    "postprocessing": "^6.39.6",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",
     "three": "^0.187.0",

@@ -953,7 +953,7 @@ export async function createTurboDrifterApp(options?: {
           room.config.trackMapCode = nextTrack.mapCode;
           room.pinnedTrack = nextTrack;
         }
-        if (isWeatherPreset(msg.config.weather) || msg.config.weather === ('night' as unknown)) {
+        if (isWeatherPreset(msg.config.weather)) {
           room.config.weather = normalizeWeatherPreset(
             msg.config.weather,
             room.pinnedTrack?.theme ?? 'alpine',

@@ -20,7 +20,13 @@ import {
   reportBackgroundFrameMs,
   setBackgroundStreamingPaused,
 } from './performanceStats';
+import {
+  analyzeMeshNormalsAndWinding,
+  classifyCarMaterialState,
+  repairCarGeometryNormalsAndWinding,
+} from '../shared/carGeometryRepair';
 export {
+  classifyCarMaterialState,
   isBackgroundStreamingPaused,
   isBackgroundStreamingThrottled,
   reportBackgroundFrameMs,
@@ -161,28 +167,151 @@ function openDb(): Promise<IDBDatabase> {
   return openDbPromise;
 }
 
-const _boundCorner = new THREE.Vector3();
+const _boundVertex = new THREE.Vector3();
 
 function computeExactMeshWorldBounds(mesh: THREE.Mesh, out: THREE.Box3): void {
   out.makeEmpty();
   const geo = mesh.geometry;
-  if (!geo) return;
-  if (!geo.boundingBox) geo.computeBoundingBox();
-  const bb = geo.boundingBox;
-  if (!bb || bb.isEmpty()) return;
-  const min = bb.min;
-  const max = bb.max;
-  for (let ix = 0; ix < 2; ix++) {
-    const x = ix === 0 ? min.x : max.x;
-    for (let iy = 0; iy < 2; iy++) {
-      const y = iy === 0 ? min.y : max.y;
-      for (let iz = 0; iz < 2; iz++) {
-        const z = iz === 0 ? min.z : max.z;
-        _boundCorner.set(x, y, z).applyMatrix4(mesh.matrixWorld);
-        out.expandByPoint(_boundCorner);
+  const pos = geo?.attributes?.position;
+  if (!pos || pos.count === 0) return;
+
+  for (let i = 0; i < pos.count; i++) {
+    _boundVertex.set(pos.getX(i), pos.getY(i), pos.getZ(i)).applyMatrix4(mesh.matrixWorld);
+    out.expandByPoint(_boundVertex);
+  }
+}
+
+const JUNK_CAR_MESH_PATTERN =
+  /(^|[_.\-\s])(bkgr|floor|flogo\d*|carshadow|shadow_plane|ground_plane|backdrop|lightflare\w*|generic_lightflares|lightglow\w*|wheel_blur|mclaren_f1gtr_wheel_blur|int_shild|int_shield)($|[_.\-\s])/i;
+
+function dequantizeAndSanitizeCarMesh(mesh: THREE.Mesh): void {
+  const geo = mesh.geometry;
+  if (!geo?.attributes?.position || geo.attributes.position.count === 0) return;
+
+  let positionChanged = false;
+  for (const attrName of Object.keys(geo.attributes)) {
+    const attr = geo.attributes[attrName];
+    if (!attr) continue;
+    const needsFloat32 =
+      !(attr.array instanceof Float32Array) ||
+      attr.normalized ||
+      (attr as THREE.InterleavedBufferAttribute).isInterleavedBufferAttribute;
+
+    if (attrName === 'tangent') {
+      const f32 = needsFloat32 ? toFloat32Attr(attr) : (attr as THREE.BufferAttribute);
+      let badTangent = false;
+      for (let i = 0; i < f32.count; i++) {
+        const tx = f32.getX(i);
+        const ty = f32.getY(i);
+        const tz = f32.getZ(i);
+        if (tx * tx + ty * ty + tz * tz < 1e-8) {
+          badTangent = true;
+          break;
+        }
       }
+      if (badTangent) {
+        geo.deleteAttribute('tangent');
+      } else if (needsFloat32) {
+        geo.setAttribute('tangent', f32);
+      }
+      continue;
+    }
+
+    if (needsFloat32) {
+      geo.setAttribute(attrName, toFloat32Attr(attr));
+      if (attrName === 'position') positionChanged = true;
     }
   }
+
+  if (!geo.attributes.normal) {
+    geo.computeVertexNormals();
+  }
+  if (mesh.matrixWorld.determinant() >= 0) {
+    const repaired = repairCarGeometryNormalsAndWinding(geo);
+    if (repaired.repaired) {
+      mesh.geometry = repaired.geometry;
+      geo.dispose();
+    }
+  }
+  const activeGeo = mesh.geometry;
+  if (positionChanged || !activeGeo.boundingBox) {
+    activeGeo.computeBoundingBox();
+  }
+  if (positionChanged || !activeGeo.boundingSphere) {
+    activeGeo.computeBoundingSphere();
+  }
+}
+
+interface SampledTexturePixels {
+  w: number;
+  h: number;
+  data: Uint8ClampedArray;
+}
+
+const texturePixelCache = new WeakMap<THREE.Texture, SampledTexturePixels | null>();
+let alphaProbeCanvas: HTMLCanvasElement | null = null;
+let alphaProbeCtx: CanvasRenderingContext2D | null = null;
+
+function getSampledTexturePixels(tex: THREE.Texture | undefined): SampledTexturePixels | null {
+  if (!tex?.image || typeof document === 'undefined') return null;
+  if (texturePixelCache.has(tex)) return texturePixelCache.get(tex) ?? null;
+  try {
+    if (!alphaProbeCanvas) {
+      alphaProbeCanvas = document.createElement('canvas');
+      alphaProbeCanvas.width = 64;
+      alphaProbeCanvas.height = 64;
+      alphaProbeCtx = alphaProbeCanvas.getContext('2d', { willReadFrequently: true });
+    }
+    if (!alphaProbeCtx) {
+      texturePixelCache.set(tex, null);
+      return null;
+    }
+    alphaProbeCtx.imageSmoothingEnabled = false;
+    const w = 64;
+    const h = 64;
+    alphaProbeCtx.clearRect(0, 0, w, h);
+    alphaProbeCtx.drawImage(tex.image as CanvasImageSource, 0, 0, w, h);
+    const imgData = alphaProbeCtx.getImageData(0, 0, w, h);
+    const sampled: SampledTexturePixels = { w, h, data: imgData.data };
+    texturePixelCache.set(tex, sampled);
+    return sampled;
+  } catch {
+    texturePixelCache.set(tex, null);
+    return null;
+  }
+}
+
+function meshMapHasTranslucentAlpha(
+  mesh: THREE.Mesh,
+  tex: THREE.Texture | undefined,
+): boolean | undefined {
+  const pixels = getSampledTexturePixels(tex);
+  if (!pixels || !tex) return undefined;
+  const uvAttr =
+    tex.channel === 1
+      ? mesh.geometry?.attributes?.uv1 ?? mesh.geometry?.attributes?.uv
+      : mesh.geometry?.attributes?.uv;
+
+  if (uvAttr && uvAttr.count > 0) {
+    const step = Math.max(1, Math.floor(uvAttr.count / 64));
+    for (let i = 0; i < uvAttr.count; i += step) {
+      let u = uvAttr.getX(i);
+      let v = uvAttr.getY(i);
+      u = ((u % 1) + 1) % 1;
+      v = ((v % 1) + 1) % 1;
+      const py = tex.flipY ? 1 - v : v;
+      const px = Math.min(pixels.w - 1, Math.max(0, Math.floor(u * pixels.w)));
+      const iy = Math.min(pixels.h - 1, Math.max(0, Math.floor(py * pixels.h)));
+      const alpha = pixels.data[(iy * pixels.w + px) * 4 + 3];
+      if (alpha < 245) return true;
+    }
+    return false;
+  }
+
+  for (let i = 3; i < pixels.data.length; i += 4) {
+    if (pixels.data[i] < 245) return true;
+  }
+  return false;
 }
 
 function stripFloorPlanesAndTuneMaterials(model: THREE.Object3D, isSoftwareGl: boolean): void {
@@ -190,19 +319,22 @@ function stripFloorPlanesAndTuneMaterials(model: THREE.Object3D, isSoftwareGl: b
   const meshBox = new THREE.Box3();
   const meshSize = new THREE.Vector3();
   const toStrip: THREE.Mesh[] = [];
+  const candidateMeshes: Array<{ mesh: THREE.Mesh; size: THREE.Vector3; maxHoriz: number; names: string }> = [];
 
   model.traverse((obj) => {
     if ((obj as THREE.Mesh).isMesh) {
       const m = obj as THREE.Mesh;
       const mats = m.material ? (Array.isArray(m.material) ? m.material : [m.material]) : [];
       const matNames = mats.map((mat) => mat?.name ?? '').join(' ');
+      const combinedNames = `${m.name} ${matNames}`;
+      const allZeroOpacity =
+        mats.length > 0 && mats.every((mat) => mat && (mat.opacity ?? 1) <= 0.02);
 
-      // Strip oversized diorama rings/backdrops/shadow planes embedded in Sketchfab exports
+      // Strip embedded diorama rings/backdrops/shadow planes/logos/lightflares/wheel-blur/zero-opacity junk
       if (
+        allZeroOpacity ||
         /^(bkgr|floor|flogo|carshadow|ground|backdrop)/i.test(matNames.trim()) ||
-        /\b(bkgr|floor|flogo1|flogo2|carshadow|shadow_plane|ground_plane)\b/i.test(
-          `${m.name} ${matNames}`,
-        )
+        (JUNK_CAR_MESH_PATTERN.test(combinedNames) && !/cockpit_glow/i.test(combinedNames))
       ) {
         m.visible = false;
         m.userData.strippedFloor = true;
@@ -210,49 +342,87 @@ function stripFloorPlanesAndTuneMaterials(model: THREE.Object3D, isSoftwareGl: b
         return;
       }
 
+      meshSize.set(1, 1, 1);
+      meshBox.makeEmpty();
       if (m.geometry) {
         computeExactMeshWorldBounds(m, meshBox);
         if (!meshBox.isEmpty()) {
           meshBox.getSize(meshSize);
-          const maxHorizontal = Math.max(meshSize.x, meshSize.z);
-          if (
-            maxHorizontal > 6.2 ||
-            (meshSize.y < 0.14 && maxHorizontal > 5.2) ||
-            (/shadow|ground|floor|backdrop/i.test(`${m.name} ${matNames}`) &&
-              meshSize.y < 0.25 &&
-              maxHorizontal > 4.2)
-          ) {
-            m.visible = false;
-            m.userData.strippedFloor = true;
-            toStrip.push(m);
-            return;
-          }
         }
       }
-
-      const scaledRadius = meshBox.isEmpty()
-        ? 1.0
-        : meshSize.length() * 0.5;
-      m.userData.rawBoundRadius = scaledRadius;
-      m.castShadow = !isSoftwareGl && scaledRadius >= 0.25;
-      m.receiveShadow = true;
-
-      for (const mat of mats) {
-        if (!mat) continue;
-        mat.userData.sharedCustomMat = true;
-        const std = mat as THREE.MeshPhysicalMaterial;
-        if ('envMapIntensity' in std) {
-          std.envMapIntensity = 1.05;
-        }
-        // Disable expensive extra transmission scene render pass on racing cars everywhere
-        if ('transmission' in std && std.transmission > 0) {
-          std.transmission = 0;
-          std.transparent = true;
-          std.opacity = Math.min(std.opacity ?? 1, 0.42);
-        }
-      }
+      candidateMeshes.push({
+        mesh: m,
+        size: meshSize.clone(),
+        maxHoriz: Math.max(meshSize.x, meshSize.z),
+        names: combinedNames,
+      });
     }
   });
+
+  // Compute proportional reference span so giant cm-scale car bodies aren't mistaken for floor planes
+  const sortedHoriz = candidateMeshes
+    .map((entry) => entry.maxHoriz)
+    .filter((v) => v > 0)
+    .sort((a, b) => a - b);
+  const p75Horiz =
+    sortedHoriz.length > 0 ? sortedHoriz[Math.floor((sortedHoriz.length - 1) * 0.75)] : 4.5;
+  const floorCutHoriz = Math.max(5.8, p75Horiz * 1.38);
+
+  for (const entry of candidateMeshes) {
+    const m = entry.mesh;
+    const s = entry.size;
+    if (
+      entry.maxHoriz > floorCutHoriz ||
+      (s.y < p75Horiz * 0.032 && entry.maxHoriz > Math.max(5.0, p75Horiz * 1.18)) ||
+      (/shadow|ground|floor|backdrop/i.test(entry.names) &&
+        s.y < p75Horiz * 0.08 &&
+        entry.maxHoriz > p75Horiz * 0.9)
+    ) {
+      m.visible = false;
+      m.userData.strippedFloor = true;
+      toStrip.push(m);
+      continue;
+    }
+
+    dequantizeAndSanitizeCarMesh(m);
+
+    const scaledRadius = s.length() * 0.5;
+    m.userData.rawBoundRadius = scaledRadius;
+    m.castShadow = !isSoftwareGl && scaledRadius >= 0.25;
+    m.receiveShadow = true;
+
+    const mats = m.material ? (Array.isArray(m.material) ? m.material : [m.material]) : [];
+    for (const mat of mats) {
+      if (!mat) continue;
+      mat.userData.sharedCustomMat = true;
+      const std = mat as THREE.MeshPhysicalMaterial;
+      const classified = classifyCarMaterialState({
+        name: mat.name || '',
+        transparent: Boolean(mat.transparent),
+        opacity: mat.opacity ?? 1,
+        hasMap: Boolean(std.map),
+        metalness: typeof std.metalness === 'number' ? std.metalness : 0,
+        roughness: typeof std.roughness === 'number' ? std.roughness : 0.5,
+        transmission: typeof std.transmission === 'number' ? std.transmission : 0,
+        mapHasTranslucentAlpha:
+          mat.transparent && std.map ? meshMapHasTranslucentAlpha(m, std.map) : undefined,
+      });
+
+      if ('transmission' in std && std.transmission > 0) {
+        std.transmission = 0;
+      }
+      mat.transparent = classified.transparent;
+      mat.depthWrite = classified.depthWrite;
+      mat.opacity = classified.opacity;
+      mat.alphaTest = Math.max(mat.alphaTest || 0, classified.alphaTest);
+      if ('roughness' in std) std.roughness = classified.roughness;
+      if ('metalness' in std) std.metalness = classified.metalness;
+      if ('envMapIntensity' in std) {
+        std.envMapIntensity = 1.3;
+      }
+      mat.needsUpdate = true;
+    }
+  }
 
   for (const m of toStrip) {
     m.removeFromParent();
@@ -262,13 +432,18 @@ function stripFloorPlanesAndTuneMaterials(model: THREE.Object3D, isSoftwareGl: b
   }
 }
 
-function computeVisibleBounds(root: THREE.Object3D): THREE.Box3 {
+function computeVisibleBounds(root: THREE.Object3D, excludeTransparent = false): THREE.Box3 {
   root.updateMatrixWorld(true);
   const box = new THREE.Box3();
   const tempBox = new THREE.Box3();
   root.traverse((obj) => {
     if ((obj as THREE.Mesh).isMesh && obj.visible) {
       const m = obj as THREE.Mesh;
+      if (excludeTransparent) {
+        const mats = m.material ? (Array.isArray(m.material) ? m.material : [m.material]) : [];
+        const isOnlyTransparent = mats.length > 0 && mats.every((mat) => Boolean(mat?.transparent));
+        if (isOnlyTransparent) return;
+      }
       if (m.geometry) {
         computeExactMeshWorldBounds(m, tempBox);
         if (!tempBox.isEmpty()) {
@@ -316,7 +491,10 @@ function normalizeModelGroup(
 
   model.scale.multiplyScalar(scale);
 
-  let scaledBox = computeVisibleBounds(model);
+  let scaledBox = computeVisibleBounds(model, true);
+  if (scaledBox.isEmpty()) {
+    scaledBox = computeVisibleBounds(model, false);
+  }
   if (scaledBox.isEmpty()) {
     scaledBox = new THREE.Box3().setFromObject(model);
   }
@@ -358,6 +536,26 @@ function toFloat32Attr(attr: THREE.BufferAttribute | THREE.InterleavedBufferAttr
   return new THREE.BufferAttribute(out, itemSize, false);
 }
 
+function reverseNonIndexedWinding(geo: THREE.BufferGeometry): void {
+  for (const attrName of Object.keys(geo.attributes)) {
+    const attr = geo.attributes[attrName];
+    if (!attr || !('array' in attr) || !(attr.array instanceof Float32Array)) continue;
+    const itemSize = attr.itemSize;
+    const arr = attr.array;
+    const count = attr.count;
+    for (let i = 0; i + 2 < count; i += 3) {
+      const i1 = (i + 1) * itemSize;
+      const i2 = (i + 2) * itemSize;
+      for (let k = 0; k < itemSize; k++) {
+        const tmp = arr[i1 + k];
+        arr[i1 + k] = arr[i2 + k];
+        arr[i2 + k] = tmp;
+      }
+    }
+    attr.needsUpdate = true;
+  }
+}
+
 function normalizeCarGeometryForMerge(
   sourceGeo: THREE.BufferGeometry,
   worldMatrix: THREE.Matrix4,
@@ -367,23 +565,42 @@ function normalizeCarGeometryForMerge(
 ): THREE.BufferGeometry | null {
   if (!sourceGeo.attributes?.position || sourceGeo.attributes.position.count === 0) return null;
   const geo = sourceGeo.index ? sourceGeo.toNonIndexed() : sourceGeo.clone();
+  for (const attrName of Object.keys(geo.attributes)) {
+    const attr = geo.attributes[attrName];
+    if (
+      attr &&
+      (!(attr.array instanceof Float32Array) ||
+        attr.normalized ||
+        (attr as THREE.InterleavedBufferAttribute).isInterleavedBufferAttribute)
+    ) {
+      geo.setAttribute(attrName, toFloat32Attr(attr));
+    }
+  }
   geo.applyMatrix4(worldMatrix);
-  const posCount = geo.attributes.position.count;
-  if (!geo.attributes.normal) {
-    geo.computeVertexNormals();
+  if (worldMatrix.determinant() < 0) {
+    reverseNonIndexedWinding(geo);
   }
-  if (includeUv && !geo.attributes.uv) {
-    geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(posCount * 2), 2));
+  const repairedRes = repairCarGeometryNormalsAndWinding(geo);
+  const finalGeo = repairedRes.geometry;
+  if (repairedRes.repaired) {
+    geo.dispose();
   }
-  if (includeUv1 && !geo.attributes.uv1) {
-    geo.setAttribute('uv1', new THREE.BufferAttribute(new Float32Array(posCount * 2), 2));
+  const posCount = finalGeo.attributes.position.count;
+  if (!finalGeo.attributes.normal) {
+    finalGeo.computeVertexNormals();
   }
-  if (includeColor && !geo.attributes.color) {
+  if (includeUv && !finalGeo.attributes.uv) {
+    finalGeo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(posCount * 2), 2));
+  }
+  if (includeUv1 && !finalGeo.attributes.uv1) {
+    finalGeo.setAttribute('uv1', new THREE.BufferAttribute(new Float32Array(posCount * 2), 2));
+  }
+  if (includeColor && !finalGeo.attributes.color) {
     const white = new Float32Array(posCount * 3);
     white.fill(1);
-    geo.setAttribute('color', new THREE.BufferAttribute(white, 3));
+    finalGeo.setAttribute('color', new THREE.BufferAttribute(white, 3));
   }
-  for (const attrName of Object.keys(geo.attributes)) {
+  for (const attrName of Object.keys(finalGeo.attributes)) {
     const keep =
       attrName === 'position' ||
       attrName === 'normal' ||
@@ -391,20 +608,11 @@ function normalizeCarGeometryForMerge(
       (includeUv1 && attrName === 'uv1') ||
       (includeColor && attrName === 'color');
     if (!keep) {
-      geo.deleteAttribute(attrName);
-      continue;
-    }
-    const attr = geo.attributes[attrName];
-    if (
-      !(attr.array instanceof Float32Array) ||
-      attr.normalized ||
-      (attr as THREE.InterleavedBufferAttribute).isInterleavedBufferAttribute
-    ) {
-      geo.setAttribute(attrName, toFloat32Attr(attr));
+      finalGeo.deleteAttribute(attrName);
     }
   }
-  geo.clearGroups();
-  return geo;
+  finalGeo.clearGroups();
+  return finalGeo;
 }
 
 function batchCarStaticMeshes(wrapper: THREE.Group, isSoftwareGl: boolean): void {
@@ -433,12 +641,36 @@ function batchCarStaticMeshes(wrapper: THREE.Group, isSoftwareGl: boolean): void
   });
 
   for (const bucket of buckets.values()) {
-    if (bucket.meshes.length <= 1) continue;
     const mat = bucket.material as THREE.MeshPhysicalMaterial;
+    if (bucket.meshes.length === 1) {
+      const m = bucket.meshes[0];
+      const diag = m.matrixWorld.determinant() < 0 ? null : analyzeMeshNormalsAndWinding(m.geometry);
+      if (
+        m.matrixWorld.determinant() < 0 ||
+        diag?.needsFullNormalRepair ||
+        diag?.needsWindingFlipOnly
+      ) {
+        const hasUv = Boolean(m.geometry?.attributes?.uv);
+        const hasUv1 = Boolean(m.geometry?.attributes?.uv1);
+        const hasColor = Boolean(mat.vertexColors);
+        const baked = normalizeCarGeometryForMerge(m.geometry, m.matrixWorld, hasUv, hasUv1, hasColor);
+        if (baked) {
+          baked.computeBoundingBox();
+          baked.computeBoundingSphere();
+          const fixedMesh = new THREE.Mesh(baked, bucket.material);
+          fixedMesh.name = m.name;
+          fixedMesh.userData.boundRadius = m.userData.boundRadius;
+          fixedMesh.castShadow = m.castShadow;
+          fixedMesh.receiveShadow = m.receiveShadow;
+          wrapper.add(fixedMesh);
+          m.removeFromParent();
+          m.geometry?.dispose();
+        }
+      }
+      continue;
+    }
     const includeUv = bucket.meshes.some((m) => Boolean(m.geometry.attributes.uv));
-    const includeUv1 = Boolean(
-      mat.aoMap && bucket.meshes.some((m) => Boolean(m.geometry.attributes.uv1)),
-    );
+    const includeUv1 = bucket.meshes.some((m) => Boolean(m.geometry.attributes.uv1));
     const includeColor = Boolean(mat.vertexColors);
     const prepared: THREE.BufferGeometry[] = [];
     for (const m of bucket.meshes) {

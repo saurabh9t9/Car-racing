@@ -210,6 +210,22 @@ export default function App() {
     engineRef.current?.setSuspended(screen === 'studio');
   }, [screen]);
 
+  // Play main background music from initial load until a match starts
+  useEffect(() => {
+    const autostartParam =
+      typeof window !== 'undefined' &&
+      new URLSearchParams(window.location.search).get('autostart') === '1';
+    const isPreMatch =
+      screen === 'loading' ||
+      screen === 'title' ||
+      screen === 'map' ||
+      screen === 'garage' ||
+      screen === 'studio' ||
+      screen === 'lobby';
+    const shouldPlayMenuMusic = isPreMatch && !(screen === 'loading' && autostartParam);
+    soundEngine.setMenuMusicActive(shouldPlayMenuMusic);
+  }, [screen]);
+
   // Persist car & callsign
   useEffect(() => {
     try {
@@ -508,7 +524,7 @@ export default function App() {
         if (cancelled) return;
         if (autostart) {
           const paramWeather = params.get('weather');
-          const hasValidParam = isWeatherPreset(paramWeather) || paramWeather === 'night';
+          const hasValidParam = isWeatherPreset(paramWeather);
           const startWeather = hasValidParam
             ? normalizeWeatherPreset(paramWeather, STARTER_TRACKS[0].theme)
             : weatherRef.current;

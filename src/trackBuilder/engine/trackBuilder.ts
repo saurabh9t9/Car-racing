@@ -14,6 +14,12 @@ import {
   type TrackSample,
 } from '../utils/spline';
 import {
+  createReflectiveWater,
+  disposeReflectiveWater,
+  updateReflectiveWater,
+} from '../../game/waterUtils';
+import type { Water } from 'three/examples/jsm/objects/Water.js';
+import {
   computeSurfaceMetricsForTrack,
   getEmbankmentSkirtSpread,
   type TrackSurfaceMetrics,
@@ -30,6 +36,7 @@ export interface BuiltTrackResult {
   surfaceSize: number;
   worldBoundaryRadius: number;
   trackExtent: number;
+  updateWater?: (dt: number, sunDir?: THREE.Vector3, sunColor?: number | THREE.Color) => void;
   dispose: () => void;
 }
 
@@ -283,10 +290,12 @@ export function buildTrackSceneObjects(
   biome: BiomePreset,
   maxAnisotropy: number,
   mountainOptions?: MountainOptions,
+  isSoftwareGl = false,
 ): BuiltTrackResult {
   const group = new THREE.Group();
   group.name = 'ApexTrackAssembly';
   const disposables: Array<{ dispose: () => void }> = [];
+  let oceanWater: Water | null = null;
 
   const curve = buildTrackCurve3D(config);
   const totalLength = Math.max(40, curve.getLength());
@@ -326,23 +335,22 @@ export function buildTrackSceneObjects(
   terrainMesh.name = 'GroundTerrain';
   group.add(terrainMesh);
 
-  // Coastal Ocean Rim when coastal biome is active
+  // Coastal Ocean Rim using Three.js Water.js when coastal biome is active
   if (biome === 'coastal') {
     const oceanInner = Math.max(trackExtent + 35, surfaceMetrics.worldBoundaryRadius * 0.72);
     const oceanOuter = surfaceMetrics.surfaceSize * 0.72;
     const oceanGeo = new THREE.RingGeometry(oceanInner, oceanOuter, 48);
-    oceanGeo.rotateX(-Math.PI / 2);
-    const oceanMat = new THREE.MeshStandardMaterial({
-      color: 0x0c7fa8,
-      roughness: 0.16,
-      metalness: 0.42,
-      envMapIntensity: 1.15,
+    oceanWater = createReflectiveWater(oceanGeo, {
+      waterColor: 0x0c789e,
+      sunColor: 0xfff5e4,
+      distortionScale: 2.2,
+      rippleSize: 2.4,
+      alpha: 0.96,
+      fog: true,
+      isSoftwareGl,
     });
-    disposables.push(oceanGeo, oceanMat);
-    const oceanMesh = new THREE.Mesh(oceanGeo, oceanMat);
-    oceanMesh.position.y = 0.0;
-    oceanMesh.receiveShadow = true;
-    group.add(oceanMesh);
+    oceanWater.position.y = 0.012;
+    group.add(oceanWater);
   }
 
   // 2. Track Embankment / Runoff Shoulder
@@ -493,6 +501,18 @@ export function buildTrackSceneObjects(
   group.add(perimeter.group);
   disposables.push(...perimeter.disposables);
 
+  const updateWater = oceanWater
+    ? (dt: number, sunDir?: THREE.Vector3, sunColor?: number | THREE.Color) => {
+        if (!oceanWater) return;
+        updateReflectiveWater(oceanWater, {
+          dt,
+          waveSpeed: 0.75,
+          sunDirection: sunDir,
+          sunColor,
+        });
+      }
+    : undefined;
+
   return {
     group,
     curve,
@@ -504,7 +524,12 @@ export function buildTrackSceneObjects(
     surfaceSize: surfaceMetrics.surfaceSize,
     worldBoundaryRadius: surfaceMetrics.worldBoundaryRadius,
     trackExtent: surfaceMetrics.trackExtent,
+    updateWater,
     dispose: () => {
+      if (oceanWater) {
+        disposeReflectiveWater(oceanWater);
+        oceanWater = null;
+      }
       disposables.forEach((d) => d.dispose());
     },
   };

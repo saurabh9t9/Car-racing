@@ -1,12 +1,17 @@
 import React, { useMemo, useState } from 'react';
 import ArrowLeft from 'lucide-react/dist/esm/icons/arrow-left.js';
 import Check from 'lucide-react/dist/esm/icons/check.js';
+import Cloud from 'lucide-react/dist/esm/icons/cloud.js';
+import CloudFog from 'lucide-react/dist/esm/icons/cloud-fog.js';
+import CloudLightning from 'lucide-react/dist/esm/icons/cloud-lightning.js';
 import CloudRain from 'lucide-react/dist/esm/icons/cloud-rain.js';
 import Copy from 'lucide-react/dist/esm/icons/copy.js';
 import Moon from 'lucide-react/dist/esm/icons/moon.js';
 import Play from 'lucide-react/dist/esm/icons/play.js';
 import Plus from 'lucide-react/dist/esm/icons/plus.js';
+import Snowflake from 'lucide-react/dist/esm/icons/snowflake.js';
 import Sun from 'lucide-react/dist/esm/icons/sun.js';
+import Sunset from 'lucide-react/dist/esm/icons/sunset.js';
 import Users from 'lucide-react/dist/esm/icons/users.js';
 import { buildTrackPreviewSummary } from '../shared/trackMath';
 import type { RoomSnapshot, TrackDefinition, WeatherPreset } from '../shared/types';
@@ -300,7 +305,7 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                 <div
                   role="group"
                   aria-labelledby="room-weather-label"
-                  className="grid grid-cols-3 gap-1.5"
+                  className="grid grid-cols-4 gap-1"
                 >
                   {WEATHER_PRESETS.map((preset) => {
                     const activeWeather =
@@ -308,7 +313,21 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                       getDefaultWeatherForTheme(selectedTrack?.theme ?? 'alpine');
                     const active = activeWeather === preset.id;
                     const Icon =
-                      preset.id === 'sunny' ? Sun : preset.id === 'rainy' ? CloudRain : Moon;
+                      preset.id === 'sunny'
+                        ? Sun
+                        : preset.id === 'cloudy'
+                          ? Cloud
+                          : preset.id === 'rainy'
+                            ? CloudRain
+                            : preset.id === 'storm'
+                              ? CloudLightning
+                              : preset.id === 'sunset'
+                                ? Sunset
+                                : preset.id === 'night'
+                                  ? Moon
+                                  : preset.id === 'foggy'
+                                    ? CloudFog
+                                    : Snowflake;
                     return (
                       <button
                         key={preset.id}
@@ -316,14 +335,14 @@ export const LobbyModal: React.FC<LobbyModalProps> = ({
                         disabled={!isHost}
                         aria-pressed={active}
                         onClick={() => onUpdateConfig({ weather: preset.id })}
-                        className={`flex items-center justify-center gap-1 py-1.5 short-landscape:py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer disabled:cursor-default active:scale-95 ${
+                        className={`flex items-center justify-center gap-1 py-1.5 short-landscape:py-0.5 rounded-lg text-[10px] sm:text-[11px] font-semibold transition-all cursor-pointer disabled:cursor-default active:scale-95 ${
                           active
                             ? 'glass-btn-orange-soft text-white'
                             : 'glass-btn-subtle text-slate-300'
                         }`}
                       >
-                        <Icon className="w-3 h-3" />
-                        <span>{preset.label}</span>
+                        <Icon className="w-3 h-3 shrink-0" />
+                        <span className="truncate">{preset.label}</span>
                       </button>
                     );
                   })}

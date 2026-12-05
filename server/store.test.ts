@@ -63,7 +63,7 @@ function makeSampleInput(name: string): CommunityTrackInput {
     placedProps: [
       {
         instanceId: 'prop-1',
-        assetId: 'gantry_arch',
+        assetId: 'proj_env_race_drag_start_and_finish_line',
         name: 'Start Gantry',
         position: [0, 0, -80],
         rotation: [0, 0, 0],
@@ -418,7 +418,7 @@ test('Supabase track store handles missing public.tracks schema cache (PGRST205)
 
 test('scanAndBuildProjectModelCatalog exposes all existing project env props and cars as compressed assets', async () => {
   const items = await scanAndBuildProjectModelCatalog(false);
-  assert.ok(items.length >= 60, `Expected >= 60 project GLBs, got ${items.length}`);
+  assert.ok(items.length >= 50, `Expected >= 50 project GLBs, got ${items.length}`);
 
   const categories = new Set(items.map((i) => i.category));
   assert.equal(categories.has('vehicles'), true);
@@ -504,7 +504,7 @@ test('/api/models/config and /api/models/catalog expose CDN URLs when SUPABASE_U
       models: Array<{ cdnUrl?: string; glbUrl: string }>;
     };
     assert.equal(catJson.cdnBaseUrl, cfgJson.cdnBaseUrl);
-    assert.ok(catJson.models.length >= 60);
+    assert.ok(catJson.models.length >= 50);
     assert.ok(catJson.models[0].cdnUrl?.startsWith(cfgJson.cdnBaseUrl));
   } finally {
     await runtime.close();

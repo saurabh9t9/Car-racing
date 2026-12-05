@@ -41,7 +41,7 @@ export interface GLBAssetCatalogItem {
   thumbnailUrl: string;
   defaultScale: number;
   footprintRadius: number;
-  source?: 'blueprint' | 'project' | 'custom';
+  source?: 'project' | 'custom';
   compressed?: boolean;
   sourceBytes?: number;
   optimizedBytes?: number;

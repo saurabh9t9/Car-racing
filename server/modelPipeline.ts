@@ -113,7 +113,7 @@ function classifyProjectGlb(relPath: string): {
       description: 'Trackside safety prop .GLB (compressed Meshopt + WebP)',
     };
   }
-  if (/(light_post|overhead_lights|lamp_pagoda)/.test(lower)) {
+  if (/(light_post|lamp_pagoda)/.test(lower)) {
     return {
       category: 'lighting',
       defaultScale: 1,

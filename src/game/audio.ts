@@ -1,9 +1,11 @@
+import mainMenuMusicUrl from '../assets/music/main.mp3';
 import {
   clampVolume,
   loadAudioMix,
   saveAudioMix,
   volumeToChannelGain,
   volumeToMasterGain,
+  volumeToMusicGain,
   type AudioChannelId,
   type AudioMixSettings,
 } from '../shared/audioSettings';
@@ -38,6 +40,12 @@ class SoundEngine {
   private ambientTriggerCount = 0;
   private gestureUnlockBound = false;
 
+  // Background menu music state (plays from load until match starts)
+  private menuMusicEl: HTMLAudioElement | null = null;
+  private menuMusicActive = false;
+  private menuMusicBlockedByGesture = false;
+  private visibilityBound = false;
+
   private mix: AudioMixSettings = loadAudioMix();
   private muted = this.mix.master <= 0;
 
@@ -55,12 +63,25 @@ class SoundEngine {
       this.gestureUnlockBound = false;
       window.removeEventListener('pointerdown', unlock, true);
       window.removeEventListener('keydown', unlock, true);
+      window.removeEventListener('touchstart', unlock, true);
       if (this.ambientActive && !this.isAmbientMuted()) {
         this.applyWeatherAmbience(false);
+      }
+      if (this.menuMusicActive && !this.isMenuMusicMuted()) {
+        this.syncMenuMusic(false);
       }
     };
     window.addEventListener('pointerdown', unlock, { capture: true, once: true });
     window.addEventListener('keydown', unlock, { capture: true, once: true });
+    window.addEventListener('touchstart', unlock, { capture: true, once: true });
+  }
+
+  private bindVisibilityHandler(): void {
+    if (this.visibilityBound || typeof document === 'undefined') return;
+    this.visibilityBound = true;
+    document.addEventListener('visibilitychange', () => {
+      this.syncMenuMusic(false);
+    });
   }
 
   private ensureContext(): AudioContext | null {
@@ -117,10 +138,98 @@ class SoundEngine {
     return this.muted || this.mix.ambient <= 0;
   }
 
+  private isMenuMusicMuted(): boolean {
+    return this.muted || this.mix.master <= 0 || this.mix.music <= 0;
+  }
+
+  private ensureMenuMusicElement(): HTMLAudioElement | null {
+    if (typeof window === 'undefined' || typeof Audio === 'undefined') return null;
+    if (!this.menuMusicEl) {
+      const el = new Audio(mainMenuMusicUrl);
+      el.loop = true;
+      el.preload = 'auto';
+      el.volume = volumeToMusicGain(this.mix.master, this.mix.music, this.muted);
+      this.menuMusicEl = el;
+    }
+    return this.menuMusicEl;
+  }
+
+  private syncMenuMusic(resetPositionOnStop: boolean): void {
+    const isHidden = typeof document !== 'undefined' && document.hidden;
+    const shouldPlay = this.menuMusicActive && !this.isMenuMusicMuted() && !isHidden;
+
+    if (!shouldPlay) {
+      if (this.menuMusicEl) {
+        this.menuMusicEl.volume = volumeToMusicGain(this.mix.master, this.mix.music, this.muted);
+        this.menuMusicEl.pause();
+        if (resetPositionOnStop && !this.menuMusicActive) {
+          try {
+            this.menuMusicEl.currentTime = 0;
+          } catch {
+            // Ignore seek errors before metadata is loaded
+          }
+        }
+      }
+      this.menuMusicBlockedByGesture = false;
+      this.syncBodyDataset();
+      return;
+    }
+
+    const el = this.ensureMenuMusicElement();
+    if (!el) return;
+    el.volume = volumeToMusicGain(this.mix.master, this.mix.music, this.muted);
+
+    if (el.paused) {
+      const playPromise = el.play();
+      if (playPromise && typeof playPromise.then === 'function') {
+        playPromise
+          .then(() => {
+            this.menuMusicBlockedByGesture = false;
+            this.syncBodyDataset();
+          })
+          .catch(() => {
+            this.menuMusicBlockedByGesture = true;
+            this.bindGestureUnlock();
+            this.syncBodyDataset();
+          });
+      }
+    }
+    this.syncBodyDataset();
+  }
+
+  public setMenuMusicActive(active: boolean): void {
+    const wasActive = this.menuMusicActive;
+    this.menuMusicActive = active;
+    this.bindVisibilityHandler();
+    this.syncMenuMusic(wasActive && !active);
+  }
+
+  public getMenuMusicState(): {
+    active: boolean;
+    playing: boolean;
+    muted: boolean;
+    volume: number;
+    blockedByGesture: boolean;
+  } {
+    return {
+      active: this.menuMusicActive,
+      playing: Boolean(this.menuMusicEl && !this.menuMusicEl.paused),
+      muted: this.isMenuMusicMuted(),
+      volume: volumeToMusicGain(this.mix.master, this.mix.music, this.muted),
+      blockedByGesture: this.menuMusicBlockedByGesture,
+    };
+  }
+
   private syncBodyDataset(lastCue?: 'thunder' | 'wind_howl' | 'crickets'): void {
     if (typeof document === 'undefined' || !document.body) return;
     const profile = resolveAmbientAudioProfile(this.ambientWeather);
     document.body.dataset.ambient = this.ambientActive && !this.isAmbientMuted() ? profile.mode : 'off';
+    document.body.dataset.music =
+      this.menuMusicActive && !this.isMenuMusicMuted()
+        ? this.menuMusicEl && !this.menuMusicEl.paused
+          ? 'playing'
+          : 'armed'
+        : 'off';
     if (lastCue) {
       document.body.dataset.ambientCue = `${lastCue}:${this.ambientTriggerCount}`;
     }
@@ -151,6 +260,7 @@ class SoundEngine {
     } else {
       this.syncBodyDataset();
     }
+    this.syncMenuMusic(false);
   }
 
   public isMuted(): boolean {
@@ -183,6 +293,8 @@ class SoundEngine {
           0.02,
         );
       }
+    } else if (channel === 'music') {
+      this.mix = { ...this.mix, music: clamped };
     } else if (channel === 'engine') {
       this.mix = { ...this.mix, engine: clamped };
       if (this.engineBus && this.ctx) {
@@ -226,6 +338,7 @@ class SoundEngine {
     } else {
       this.syncBodyDataset();
     }
+    this.syncMenuMusic(false);
   }
 
   public startEngine(): void {
@@ -428,6 +541,8 @@ class SoundEngine {
         this.playThunder();
       } else if (profile.eventKind === 'wind_howl') {
         this.playWindHowl();
+      } else if (profile.eventKind === 'crickets') {
+        this.playCricketChirp();
       }
       this.scheduleNextAmbientEvent(false);
     }, delayMs);

@@ -22,7 +22,15 @@ export interface VehicleConfig {
 }
 
 export type TrackTheme = 'alpine' | 'sunset' | 'midnight' | 'coastal' | 'sakura';
-export type WeatherPreset = 'sunny' | 'cloudy' | 'rainy' | 'foggy' | 'snowy';
+export type WeatherPreset =
+  | 'sunny'
+  | 'cloudy'
+  | 'rainy'
+  | 'storm'
+  | 'sunset'
+  | 'night'
+  | 'foggy'
+  | 'snowy';
 
 export type CurbStyle = 'red-white' | 'blue-white' | 'yellow-black' | 'none';
 export type BuilderLightingPreset = 'day' | 'sunset' | 'night' | 'overcast' | 'studio';

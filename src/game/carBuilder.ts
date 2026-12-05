@@ -14,6 +14,7 @@ export interface CarRig {
   fallbackWheelMeshes: THREE.Object3D[];
   bodyMaterials: THREE.MeshStandardMaterial[];
   accentMaterials: THREE.MeshStandardMaterial[];
+  headlightMaterial: THREE.MeshStandardMaterial;
   taillightMaterial: THREE.MeshStandardMaterial;
   shadowDisc: THREE.Mesh;
   currentLod: 0 | 1 | 2;
@@ -247,7 +248,9 @@ export function clearGlbFromCarRig(rig: CarRig): void {
   rig.wheelMeshes = rig.fallbackWheelMeshes;
 }
 
-const _wheelCenter = new THREE.Vector3();
+const _wheelLocalCenter = new THREE.Vector3();
+const _wheelLocalSize = new THREE.Vector3();
+const _wheelWorldCenter = new THREE.Vector3();
 
 export function attachGlbToCarRig(rig: CarRig, proto: THREE.Group, modelKey: string): void {
   if (rig.attachedModelKey === modelKey) return;
@@ -259,18 +262,28 @@ export function attachGlbToCarRig(rig: CarRig, proto: THREE.Group, modelKey: str
   rig.glbHolder.userData.clonedFlashMats = false;
 
   const cloned = proto.clone(true);
+  cloned.updateMatrixWorld(true);
   const glbWheels: THREE.Object3D[] = [];
 
   cloned.traverse((obj) => {
     if ((obj as THREE.Mesh).isMesh) {
       const m = obj as THREE.Mesh;
       m.userData.sharedCustomGeo = true;
-      // Reuse prototype materials directly (marked sharedCustomMat) so attaching/switching cars never triggers shader recompiles
-      if (/wheel|tire|rim/i.test(m.name) && m.geometry) {
+      // Only spin standalone single-corner wheel meshes pivoted at their own hub (never merged 4-wheel meshes)
+      if (/wheel|tire|rim|tyre/i.test(m.name) && m.geometry) {
         if (!m.geometry.boundingBox) m.geometry.computeBoundingBox();
-        if (m.geometry.boundingBox) {
-          m.geometry.boundingBox.getCenter(_wheelCenter);
-          if (_wheelCenter.length() < 0.25) {
+        const bb = m.geometry.boundingBox;
+        if (bb) {
+          bb.getCenter(_wheelLocalCenter);
+          bb.getSize(_wheelLocalSize);
+          _wheelWorldCenter.copy(_wheelLocalCenter).applyMatrix4(m.matrixWorld);
+          const worldOffsetXZ = Math.hypot(_wheelWorldCenter.x, _wheelWorldCenter.z);
+          const maxWorldDim = Math.max(
+            _wheelLocalSize.x * Math.abs(m.matrixWorld.elements[0]),
+            _wheelLocalSize.y * Math.abs(m.matrixWorld.elements[5]),
+            _wheelLocalSize.z * Math.abs(m.matrixWorld.elements[10]),
+          );
+          if (worldOffsetXZ > 0.45 && maxWorldDim < 1.0 && _wheelLocalCenter.length() < 0.15) {
             glbWheels.push(m);
           }
         }
@@ -692,6 +705,7 @@ export function buildCarRig(config: VehicleConfig): CarRig {
     fallbackWheelMeshes,
     bodyMaterials: [bodyMat],
     accentMaterials: [accentMat],
+    headlightMaterial: headlightMat,
     taillightMaterial: taillightMat,
     shadowDisc,
     currentLod: 0,

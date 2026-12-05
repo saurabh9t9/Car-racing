@@ -35,7 +35,8 @@ import {
 } from '../engine/physicsColliders';
 import { computeChaseCameraFraming } from '../../shared/chaseCamera';
 import { findClosestTrackSample, resolveTrackBoostPads } from '../utils/spline';
-import { BOOST_DURATION } from '../../shared/physics';
+import { BOOST_DURATION, DEFAULT_CAR_CONFIG } from '../../shared/physics';
+import { buildCarRig } from '../../game/carBuilder';
 import { soundEngine } from '../../game/audio';
 import { Camera, ChevronLeft, ChevronRight, RotateCcw, Square } from 'lucide-react';
 
@@ -246,7 +247,6 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(
       };
       // Drive mode state
       carGroup: THREE.Group | null;
-      carHeadlight: THREE.SpotLight | null;
       carState: {
         pos: THREE.Vector3;
         velY: number;
@@ -577,6 +577,14 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(
           }
 
           orbit.update();
+          const azEdit = THREE.MathUtils.degToRad(envRef.current.sunAzimuth);
+          const elEdit = THREE.MathUtils.degToRad(envRef.current.sunElevation);
+          _vec3A.set(
+            Math.cos(elEdit) * Math.sin(azEdit),
+            Math.sin(elEdit),
+            Math.cos(elEdit) * Math.cos(azEdit),
+          ).normalize();
+          engine.trackBuilt?.updateWater?.(dt, _vec3A);
           renderer.render(scene, camera);
 
           const done = () => {
@@ -723,7 +731,6 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(
         requestRender,
         camTransition,
         carGroup: null as THREE.Group | null,
-        carHeadlight: null as THREE.SpotLight | null,
         carState: {
           pos: new THREE.Vector3(),
           velY: 0,
@@ -892,7 +899,6 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(
         if (engine.carGroup) {
           scene.remove(engine.carGroup);
           engine.carGroup = null;
-          engine.carHeadlight = null;
         }
         renderer.dispose();
         engineRef.current = null;
@@ -930,6 +936,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(
             mountainDistance: environment.mountainDistance ?? 385,
             customMountainTemplate,
           },
+          eng.isSoftwareGl,
         );
         eng.scene.add(built.group);
         eng.trackBuilt = built;
@@ -1046,6 +1053,13 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(
           }
         }
       });
+
+      _vec3A.set(
+        Math.cos(el) * Math.sin(az),
+        Math.sin(el),
+        Math.cos(el) * Math.cos(az),
+      ).normalize();
+      eng.trackBuilt?.updateWater?.(0, _vec3A, pal.sunColor);
 
       eng.requestRender();
     }, [environment]);
@@ -1184,7 +1198,6 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(
         if (eng.carGroup) {
           eng.scene.remove(eng.carGroup);
           eng.carGroup = null;
-          eng.carHeadlight = null;
         }
         eng.camera.fov = 50;
         eng.camera.updateProjectionMatrix();
@@ -1215,21 +1228,19 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(
       };
 
       const startDrive = async () => {
-        const car = await glbFactory.instantiateAsset('gt_race_car');
-        if (!car || stopped) return;
-
-        // Add car headlight SpotLight for night driving
-        const headlight = new THREE.SpotLight(0xfffbeb, 55, 75, Math.PI / 5, 0.45, 1.5);
-        headlight.position.set(0, 0.9, 2.1);
-        const targetObj = new THREE.Object3D();
-        targetObj.position.set(0, 0.3, 24);
-        car.add(targetObj);
-        headlight.target = targetObj;
-        car.add(headlight);
+        const catalog = glbFactory.getCatalog().length > 0 ? glbFactory.getCatalog() : await glbFactory.initialize();
+        if (stopped) return;
+        const vehicleItem =
+          catalog.find((c) => c.category === 'vehicles' && c.id.includes('bmw_m4')) ??
+          catalog.find((c) => c.category === 'vehicles');
+        const instantiated = vehicleItem
+          ? await glbFactory.instantiateAsset(vehicleItem.id)
+          : null;
+        if (stopped) return;
+        const car = instantiated ?? buildCarRig(DEFAULT_CAR_CONFIG).root;
 
         car.rotation.order = 'YXZ';
         eng.carGroup = car;
-        eng.carHeadlight = headlight;
         eng.scene.add(car);
 
         // Place car at start/finish tangent
@@ -1530,11 +1541,6 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(
             eng.carGroup.rotation.set(cs.pitch, cs.yaw, cs.roll);
           }
 
-          if (eng.carHeadlight) {
-            const isDark = envRef.current.lightingPreset === 'night' || envRef.current.floodlightsOn;
-            eng.carHeadlight.intensity = isDark ? 85 : 0;
-          }
-
           // Camera Choreography (Chase or Hood) with terrain/road height clearance
           const driveSpeedRatio = Math.abs(cs.speed) / 60;
           const framing = computeChaseCameraFraming(
@@ -1589,6 +1595,15 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(
             eng.camera.updateProjectionMatrix();
           }
 
+          const azDrive = THREE.MathUtils.degToRad(envRef.current.sunAzimuth);
+          const elDrive = THREE.MathUtils.degToRad(envRef.current.sunElevation);
+          _vec3B.set(
+            Math.cos(elDrive) * Math.sin(azDrive),
+            Math.sin(elDrive),
+            Math.cos(elDrive) * Math.cos(azDrive),
+          ).normalize();
+          eng.trackBuilt?.updateWater?.(dt, _vec3B);
+
           eng.renderer.render(eng.scene, eng.camera);
 
           // Push HUD & minimap telemetry at ~20Hz to keep React overhead minimal
@@ -1625,7 +1640,6 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(
         if (eng.carGroup) {
           eng.scene.remove(eng.carGroup);
           eng.carGroup = null;
-          eng.carHeadlight = null;
         }
       };
     }, [stage, resetCarToStart]);

@@ -452,14 +452,16 @@ test('weather presets resolve distinct RaceEngine lighting, sky, road surface, a
 
   assert.deepEqual(
     WEATHER_PRESETS.map((p) => p.id),
-    ['sunny', 'cloudy', 'rainy', 'foggy', 'snowy'],
+    ['sunny', 'cloudy', 'rainy', 'storm', 'sunset', 'night', 'foggy', 'snowy'],
   );
   assert.equal(isWeatherPreset('sunny'), true);
   assert.equal(isWeatherPreset('cloudy'), true);
   assert.equal(isWeatherPreset('rainy'), true);
+  assert.equal(isWeatherPreset('storm'), true);
+  assert.equal(isWeatherPreset('sunset'), true);
+  assert.equal(isWeatherPreset('night'), true);
   assert.equal(isWeatherPreset('foggy'), true);
   assert.equal(isWeatherPreset('snowy'), true);
-  assert.equal(isWeatherPreset('night'), false);
   assert.equal(isWeatherPreset('blizzard'), false);
 
   assert.equal(isTrackTheme('coastal'), true);
@@ -467,8 +469,8 @@ test('weather presets resolve distinct RaceEngine lighting, sky, road surface, a
   assert.equal(isTrackTheme('volcano'), false);
 
   assert.equal(getDefaultWeatherForTheme('alpine'), 'sunny');
-  assert.equal(getDefaultWeatherForTheme('sunset'), 'sunny');
-  assert.equal(getDefaultWeatherForTheme('midnight'), 'rainy');
+  assert.equal(getDefaultWeatherForTheme('sunset'), 'sunset');
+  assert.equal(getDefaultWeatherForTheme('midnight'), 'night');
   assert.equal(getDefaultWeatherForTheme('coastal'), 'sunny');
   assert.equal(getDefaultWeatherForTheme('sakura'), 'sunny');
 
@@ -476,6 +478,9 @@ test('weather presets resolve distinct RaceEngine lighting, sky, road surface, a
     const sunny = resolveEnvironmentLighting(theme, 'sunny');
     const cloudy = resolveEnvironmentLighting(theme, 'cloudy');
     const rainy = resolveEnvironmentLighting(theme, 'rainy');
+    const storm = resolveEnvironmentLighting(theme, 'storm');
+    const sunset = resolveEnvironmentLighting(theme, 'sunset');
+    const night = resolveEnvironmentLighting(theme, 'night');
     const foggy = resolveEnvironmentLighting(theme, 'foggy');
     const snowy = resolveEnvironmentLighting(theme, 'snowy');
 
@@ -485,9 +490,11 @@ test('weather presets resolve distinct RaceEngine lighting, sky, road surface, a
     assert.equal(sunny.showStars, false);
     assert.ok(sunny.sunIntensity >= 1.9);
     assert.ok(sunny.roadRoughness >= 0.4);
+    assert.ok(sunny.puddleIntensity <= 0.1);
 
     assert.equal(cloudy.skyMode, 'cloudy');
     assert.equal(cloudy.hasRain, false);
+    assert.ok(cloudy.cloudDarkness > sunny.cloudDarkness);
     assert.ok(cloudy.fogFar < sunny.fogFar);
 
     assert.equal(rainy.skyMode, 'rainy');
@@ -496,7 +503,28 @@ test('weather presets resolve distinct RaceEngine lighting, sky, road surface, a
     assert.ok(rainy.fogFar < sunny.fogFar, 'Rainy fog should reduce visibility compared to sunny');
     assert.ok(rainy.roadRoughness <= 0.25, 'Rainy asphalt should be wet and reflective');
     assert.ok(rainy.roadMetalness >= 0.3);
+    assert.ok(rainy.puddleIntensity >= 0.65);
+    assert.ok(rainy.headlightIntensity >= 0.5);
     assert.ok(rainy.lightPostCount >= 20);
+
+    assert.equal(storm.skyMode, 'storm');
+    assert.equal(storm.hasRain, true);
+    assert.equal(storm.hasLightning, true);
+    assert.ok(storm.rainIntensity > rainy.rainIntensity);
+    assert.ok(storm.puddleIntensity > rainy.puddleIntensity);
+    assert.ok(storm.fogDensity > rainy.fogDensity);
+    assert.ok(storm.floodlightIntensity >= 0.8);
+
+    assert.equal(sunset.skyMode, 'sunset');
+    assert.equal(sunset.hasRain, false);
+    assert.ok(sunset.sunDirection[1] <= 0.25);
+    assert.ok(sunset.bloomIntensity > sunny.bloomIntensity);
+
+    assert.equal(night.skyMode, 'night');
+    assert.equal(night.showStars, true);
+    assert.ok(night.headlightIntensity >= 0.95);
+    assert.ok(night.floodlightIntensity >= 0.95);
+    assert.ok(night.sunIntensity < sunny.sunIntensity);
 
     assert.equal(foggy.skyMode, 'foggy');
     assert.equal(foggy.hasMist, true);
@@ -512,6 +540,9 @@ test('weather presets resolve distinct RaceEngine lighting, sky, road surface, a
   const sunnyAudio = resolveAmbientAudioProfile('sunny');
   const cloudyAudio = resolveAmbientAudioProfile('cloudy');
   const rainyAudio = resolveAmbientAudioProfile('rainy');
+  const stormAudio = resolveAmbientAudioProfile('storm');
+  const sunsetAudio = resolveAmbientAudioProfile('sunset');
+  const nightAudio = resolveAmbientAudioProfile('night');
   const foggyAudio = resolveAmbientAudioProfile('foggy');
   const snowyAudio = resolveAmbientAudioProfile('snowy');
 
@@ -527,6 +558,16 @@ test('weather presets resolve distinct RaceEngine lighting, sky, road surface, a
   assert.ok(rainyAudio.bedVolume > sunnyAudio.bedVolume);
   assert.equal(computeNextAmbientDelayMs(rainyAudio, 0), rainyAudio.eventMinIntervalMs);
   assert.equal(computeNextAmbientDelayMs(rainyAudio, 1), rainyAudio.eventMaxIntervalMs);
+
+  assert.equal(stormAudio.mode, 'rain_storm');
+  assert.equal(stormAudio.eventKind, 'thunder');
+  assert.ok(stormAudio.bedVolume >= rainyAudio.bedVolume);
+
+  assert.equal(sunsetAudio.mode, 'breeze');
+  assert.equal(sunsetAudio.eventKind, 'none');
+
+  assert.equal(nightAudio.mode, 'night_crickets');
+  assert.equal(nightAudio.eventKind, 'crickets');
 
   assert.equal(foggyAudio.mode, 'fog_hush');
   assert.equal(foggyAudio.eventKind, 'none');
@@ -642,11 +683,11 @@ test('adaptive graphics scaler guards 60+ FPS via fast downgrade, resolution sca
     stepAdaptiveQualityState,
   } = await import('./graphicsQuality');
 
-  // Verify 60+ FPS oriented baseline caps
+  // Verify 60+ FPS oriented baseline caps with sharp AAA shadows on HIGH/ULTRA
   assert.ok(GRAPHICS_PROFILES.LOW.shadows === false);
   assert.ok(GRAPHICS_PROFILES.MEDIUM.shadows === false);
-  assert.ok(GRAPHICS_PROFILES.HIGH.shadowMapSize <= 512);
-  assert.ok(GRAPHICS_PROFILES.ULTRA.shadowMapSize <= 1024);
+  assert.ok(GRAPHICS_PROFILES.HIGH.shadowMapSize <= 1024);
+  assert.ok(GRAPHICS_PROFILES.ULTRA.shadowMapSize <= 2048);
 
   let state: import('./graphicsQuality').AdaptiveQualityState = {
     level: 'HIGH',
@@ -804,27 +845,31 @@ test('computeFpsFromFrameMs and formatFpsDisplay match System Details Frame valu
   assert.equal(formatFpsDisplay(computeFpsFromFrameMs(2000)), '0.5');
 });
 
-test('multi-channel audio mix normalizes all 4 channels and computes channel gain', async () => {
+test('multi-channel audio mix normalizes all 5 channels and computes channel and music gain', async () => {
   const {
     AUDIO_CHANNELS,
     DEFAULT_AUDIO_MIX,
+    MAX_MUSIC_GAIN,
     normalizeAudioMix,
     volumeToChannelGain,
+    volumeToMusicGain,
   } = await import('./audioSettings');
 
   assert.deepEqual(
     AUDIO_CHANNELS.map((c) => c.id),
-    ['master', 'engine', 'sfx', 'ambient'],
+    ['master', 'music', 'engine', 'sfx', 'ambient'],
   );
 
   const normalized = normalizeAudioMix({
     master: 0.85,
+    music: 0.724,
     engine: 1.4,
     sfx: -0.2,
     ambient: 0.456,
   });
   assert.deepEqual(normalized, {
     master: 0.85,
+    music: 0.72,
     engine: 1,
     sfx: 0,
     ambient: 0.46,
@@ -835,6 +880,8 @@ test('multi-channel audio mix normalizes all 4 channels and computes channel gai
 
   assert.equal(volumeToChannelGain(0.65, false), 0.65);
   assert.equal(volumeToChannelGain(0.65, true), 0);
+  assert.equal(volumeToMusicGain(0.5, 0.5, true), 0);
+  assert.ok(Math.abs(volumeToMusicGain(0.5, 0.5, false) - MAX_MUSIC_GAIN * 0.25) < 1e-6);
 });
 
 test('GRAPHICS_QUALITY_SPECS cover all 5 presets and match GRAPHICS_PROFILES', async () => {

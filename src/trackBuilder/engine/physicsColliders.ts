@@ -212,7 +212,8 @@ export function extractLocalColliders(assetId: string, group: THREE.Group): Loca
   const invRoot = new THREE.Matrix4().copy(group.matrixWorld).invert();
   const colliders: LocalOBB[] = [];
 
-  const isArchLike = assetId === 'gantry_arch' || assetId === 'footbridge';
+  const isArchLike =
+    assetId.includes('start_and_finish_line') || assetId.includes('banner_tower');
   if (isArchLike) {
     group.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh) {

@@ -2,11 +2,16 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import ArrowLeft from 'lucide-react/dist/esm/icons/arrow-left.js';
 import ChevronLeft from 'lucide-react/dist/esm/icons/chevron-left.js';
 import ChevronRight from 'lucide-react/dist/esm/icons/chevron-right.js';
+import Cloud from 'lucide-react/dist/esm/icons/cloud.js';
+import CloudFog from 'lucide-react/dist/esm/icons/cloud-fog.js';
+import CloudLightning from 'lucide-react/dist/esm/icons/cloud-lightning.js';
 import CloudRain from 'lucide-react/dist/esm/icons/cloud-rain.js';
 import MapIcon from 'lucide-react/dist/esm/icons/map.js';
 import Moon from 'lucide-react/dist/esm/icons/moon.js';
 import Search from 'lucide-react/dist/esm/icons/search.js';
+import Snowflake from 'lucide-react/dist/esm/icons/snowflake.js';
 import Sun from 'lucide-react/dist/esm/icons/sun.js';
+import Sunset from 'lucide-react/dist/esm/icons/sunset.js';
 import X from 'lucide-react/dist/esm/icons/x.js';
 
 import { buildTrackCardMetrics, searchTracksByQuery } from '../shared/trackMath';
@@ -566,12 +571,12 @@ export const MapSelectModal: React.FC<MapSelectModalProps> = ({
         </div>
 
         {/* Bottom Footer Bar */}
-        <div className="flex flex-col min-[540px]:flex-row min-[540px]:items-center justify-between gap-1.5 sm:gap-3 px-3 sm:px-5 py-2 sm:py-3 [@media(max-height:540px)]:py-1.5 border-t border-white/10 bg-[#0d111a]/80 backdrop-blur-md shrink-0">
+        <div className="flex flex-col min-[760px]:flex-row min-[760px]:items-center justify-between gap-1.5 sm:gap-2.5 px-3 sm:px-5 py-2 sm:py-2.5 [@media(max-height:540px)]:py-1.5 border-t border-white/10 bg-[#0d111a]/80 backdrop-blur-md shrink-0">
           {/* Weather Selector */}
-          <div className="flex items-center justify-between min-[540px]:justify-start gap-2">
+          <div className="flex flex-col min-[480px]:flex-row min-[480px]:items-center gap-1.5 min-[480px]:gap-2 min-w-0">
             <span
               id="map-weather-label"
-              className="text-[11px] sm:text-xs font-medium text-slate-300 shrink-0"
+              className="text-[10.5px] sm:text-xs font-medium text-slate-300 shrink-0"
             >
               Weather
             </span>
@@ -579,12 +584,42 @@ export const MapSelectModal: React.FC<MapSelectModalProps> = ({
             <div
               role="group"
               aria-labelledby="map-weather-label"
-              className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-[#141925]/80 border border-white/10"
+              className="grid grid-cols-4 sm:flex sm:flex-wrap items-center gap-1 p-0.5 rounded-lg bg-[#141925]/80 border border-white/10"
             >
               {WEATHER_PRESETS.map((preset) => {
                 const active = weather === preset.id;
                 const Icon =
-                  preset.id === 'sunny' ? Sun : preset.id === 'rainy' ? CloudRain : Moon;
+                  preset.id === 'sunny'
+                    ? Sun
+                    : preset.id === 'cloudy'
+                      ? Cloud
+                      : preset.id === 'rainy'
+                        ? CloudRain
+                        : preset.id === 'storm'
+                          ? CloudLightning
+                          : preset.id === 'sunset'
+                            ? Sunset
+                            : preset.id === 'night'
+                              ? Moon
+                              : preset.id === 'foggy'
+                                ? CloudFog
+                                : Snowflake;
+                const iconColor =
+                  preset.id === 'sunny'
+                    ? 'text-amber-400'
+                    : preset.id === 'cloudy'
+                      ? 'text-slate-300'
+                      : preset.id === 'rainy'
+                        ? 'text-sky-400'
+                        : preset.id === 'storm'
+                          ? 'text-cyan-300'
+                          : preset.id === 'sunset'
+                            ? 'text-orange-400'
+                            : preset.id === 'night'
+                              ? 'text-indigo-300'
+                              : preset.id === 'foggy'
+                                ? 'text-slate-400'
+                                : 'text-cyan-100';
 
                 return (
                   <button
@@ -592,21 +627,13 @@ export const MapSelectModal: React.FC<MapSelectModalProps> = ({
                     type="button"
                     aria-pressed={active}
                     onClick={() => onSelectWeather(preset.id)}
-                    className={`inline-flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded-md text-[10.5px] sm:text-xs font-semibold transition-all cursor-pointer whitespace-nowrap active:scale-95 ${
+                    className={`inline-flex items-center justify-center gap-1 px-1.5 sm:px-2 py-1 [@media(max-height:540px)]:py-0.5 rounded-md text-[10px] sm:text-[11px] font-semibold transition-all cursor-pointer whitespace-nowrap active:scale-95 ${
                       active
                         ? 'glass-btn-orange-soft text-white'
                         : 'glass-btn-subtle border-transparent text-slate-300 hover:text-white'
                     }`}
                   >
-                    <Icon
-                      className={`w-3 h-3 sm:w-3.5 sm:h-3.5 ${
-                        preset.id === 'sunny'
-                          ? 'text-amber-400'
-                          : preset.id === 'rainy'
-                            ? 'text-sky-400'
-                            : 'text-indigo-300'
-                      }`}
-                    />
+                    <Icon className={`w-3 h-3 shrink-0 ${iconColor}`} />
                     <span>{preset.label}</span>
                   </button>
                 );
@@ -617,7 +644,7 @@ export const MapSelectModal: React.FC<MapSelectModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="w-full min-[540px]:w-auto px-4 sm:px-5 py-1.5 sm:py-2 [@media(max-height:540px)]:py-1.5 rounded-lg glass-btn-primary text-[#141414] font-display font-bold text-xs sm:text-sm tracking-wide transition-all cursor-pointer active:scale-[0.98] whitespace-nowrap"
+            className="w-full min-[760px]:w-auto px-4 sm:px-5 py-1.5 sm:py-2 [@media(max-height:540px)]:py-1 rounded-lg glass-btn-primary text-[#141414] font-display font-bold text-xs sm:text-sm tracking-wide transition-all cursor-pointer active:scale-[0.98] whitespace-nowrap shrink-0"
           >
             Return to Main Menu
           </button>

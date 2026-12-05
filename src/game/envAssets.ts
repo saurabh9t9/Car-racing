@@ -28,10 +28,8 @@ export type EnvModelId =
   | 'barrier_white'
   | 'pylon'
   | 'pine_tall_a'
-  | 'pine_tall_b'
   | 'pine_round'
   | 'rock_large'
-  | 'canyon_tall'
   | 'canyon_rock'
   | 'canyon_cliff'
   | 'cactus_tall'
@@ -42,7 +40,6 @@ export type EnvModelId =
   | 'building_a'
   | 'env_spruce_trees'
   | 'env_lowpoly_tree'
-  | 'env_cherry_blossom'
   | 'env_stylized_rocks'
   | 'env_palm_tree'
   | 'env_dry_tree'
@@ -87,10 +84,8 @@ const ENV_MODEL_SPECS: EnvModelSpec[] = [
   { id: 'barrier_white', file: '/models/env/barrier_white.glb', targetHeight: 1.1, variant: 'barrier_white' },
   { id: 'pylon', file: '/models/env/pylon.glb', targetHeight: 0.95, variant: 'racing_prop' },
   { id: 'pine_tall_a', file: '/models/env/pine_tall_a.glb', targetHeight: 14.0, variant: 'alpine_tree' },
-  { id: 'pine_tall_b', file: '/models/env/pine_tall_b.glb', targetHeight: 16.0, variant: 'alpine_tree' },
   { id: 'pine_round', file: '/models/env/pine_round.glb', targetHeight: 11.5, variant: 'alpine_tree' },
   { id: 'rock_large', file: '/models/env/rock_large.glb', targetHeight: 2.8, variant: 'alpine_rock' },
-  { id: 'canyon_tall', file: '/models/env/canyon_tall.glb', targetHeight: 18.0, variant: 'canyon_rock' },
   { id: 'canyon_rock', file: '/models/env/canyon_rock.glb', targetHeight: 7.0, variant: 'canyon_rock' },
   { id: 'canyon_cliff', file: '/models/env/canyon_cliff.glb', targetHeight: 15.0, variant: 'canyon_rock' },
   { id: 'cactus_tall', file: '/models/env/cactus_tall.glb', targetHeight: 4.8, variant: 'cactus' },
@@ -101,7 +96,6 @@ const ENV_MODEL_SPECS: EnvModelSpec[] = [
   { id: 'building_a', file: '/models/env/building_a.glb', targetHeight: 19.0, variant: 'night_city' },
   { id: 'env_spruce_trees', file: '/models/env/trees/spruce_trees.glb', targetHeight: 12, variant: 'alpine_tree',},
   { id: 'env_lowpoly_tree', file: '/models/env/trees/tree_low_poly_lowpoly.glb', targetHeight: 9, variant: 'alpine_tree',},
-  { id: 'env_cherry_blossom', file: '/models/env/sakura pass/cherry_blossom_trees.glb', targetHeight: 10, variant: 'default',},
   { id: 'env_stylized_rocks', file: '/models/env/rocks/stylized_rocks.glb', targetHeight: 4, variant: 'alpine_rock',},
   { id: 'env_palm_tree', file: '/models/env/trees/palm_tree_tall.glb', targetHeight: 11, variant: 'default',},
   { id: 'env_dry_tree', file: '/models/env/trees/dry_tree_vurvur_house_5.glb', targetHeight: 8, variant: 'default',},
@@ -156,10 +150,10 @@ const COMMON_ENV_MODEL_IDS: readonly EnvModelId[] = [
 ];
 
 const THEME_ENV_MODEL_IDS: Record<TrackTheme, readonly EnvModelId[]> = {
-  alpine: ['pine_tall_a', 'pine_tall_b', 'pine_round', 'rock_large', 'env_spruce_trees', 'env_lowpoly_tree', 'env_stylized_rocks'],
-  sunset: ['canyon_tall', 'canyon_rock', 'canyon_cliff', 'cactus_tall', 'cactus_short', 'env_dry_tree', 'env_dry_grass'],
+  alpine: ['pine_tall_a', 'pine_round', 'rock_large', 'env_spruce_trees', 'env_lowpoly_tree', 'env_stylized_rocks'],
+  sunset: ['canyon_rock', 'canyon_cliff', 'cactus_tall', 'cactus_short', 'env_dry_tree', 'env_dry_grass'],
   midnight: ['skyscraper_a', 'skyscraper_b', 'skyscraper_c', 'building_a'],
-  coastal: ['pine_tall_a', 'pine_tall_b', 'rock_large', 'env_palm_tree', 'env_stylized_rocks'],
+  coastal: ['pine_tall_a', 'pine_round', 'rock_large', 'canyon_cliff', 'env_palm_tree', 'env_stylized_rocks'],
   sakura: ['env_spruce_trees', 'env_stylized_rocks', 'sakura_statue', 'sakura_cherry_trees', 'sakura_chinese_architecture', 'sakura_fantasy_architecture', 'sakura_chinese_hall', 'sakura_japanese_temple', 'sakura_lamp_pagoda', 'sakura_drum'],
 };
 
@@ -293,45 +287,45 @@ function upgradeMaterialForPbr(
 
   // Natural PBR palettes so foliage, rocks, and racing structures look grounded instead of pastel
   if (variant === 'alpine_tree') {
-    envMapIntensity = 0.14;
+    envMapIntensity = 0.12;
     if (name.includes('leaf')) {
-      baseColor.setHex(0x215231);
-      roughness = 0.92;
+      baseColor.setHex(0x1b4729);
+      roughness = 0.9;
       metalness = 0.0;
     } else if (name.includes('bark')) {
-      baseColor.setHex(0x4a3222);
+      baseColor.setHex(0x3d281b);
       roughness = 0.95;
       metalness = 0.0;
     }
   } else if (variant === 'alpine_rock') {
-    envMapIntensity = 0.18;
+    envMapIntensity = 0.14;
     if (name.includes('grass')) {
-      baseColor.setHex(0x3f6137);
+      baseColor.setHex(0x34542d);
       roughness = 0.92;
       metalness = 0.02;
     } else {
-      baseColor.setHex(0x636c7a);
+      baseColor.setHex(0x535c69);
       roughness = 0.88;
       metalness = 0.04;
     }
   } else if (variant === 'canyon_rock') {
-    envMapIntensity = 0.16;
-    if (name.includes('grass')) baseColor.setHex(0xb3643b);
-    else if (name.includes('dirt')) baseColor.setHex(0x94482a);
-    else baseColor.setHex(0x6e3622);
+    envMapIntensity = 0.14;
+    if (name.includes('grass')) baseColor.setHex(0x9e5430);
+    else if (name.includes('dirt')) baseColor.setHex(0x803c21);
+    else baseColor.setHex(0x5c2b1a);
     roughness = 0.92;
     metalness = 0.02;
   } else if (variant === 'cactus') {
-    envMapIntensity = 0.18;
-    baseColor.setHex(0x3a6e35);
+    envMapIntensity = 0.14;
+    baseColor.setHex(0x2f5e2c);
     roughness = 0.84;
     metalness = 0.02;
   } else if (variant === 'gantry') {
     if (name.includes('grey') || name.includes('default')) {
-      baseColor.setHex(0x2d3748);
+      baseColor.setHex(0x252e3d);
       roughness = 0.36;
       metalness = 0.72;
-      envMapIntensity = 0.85;
+      envMapIntensity = 0.75;
     } else if (name.includes('road')) {
       baseColor.setHex(0x161c26);
       roughness = 0.55;
@@ -344,11 +338,11 @@ function upgradeMaterialForPbr(
     }
   } else if (variant === 'light_post') {
     if (name.includes('grey')) {
-      baseColor.setHex(0x334155);
+      baseColor.setHex(0x2d3a4b);
       roughness = 0.38;
       metalness = 0.68;
     } else if (name.includes('default')) {
-      baseColor.setHex(0x64748b);
+      baseColor.setHex(0x58667a);
       roughness = 0.45;
       metalness = 0.55;
     } else if (name.includes('pylon')) {
@@ -358,40 +352,41 @@ function upgradeMaterialForPbr(
       roughness = 0.18;
     }
   } else if (variant === 'racing_prop' || variant === 'barrier_white') {
+    envMapIntensity = 0.35;
     if (name.includes('glass')) {
       baseColor.setHex(0x1e293b);
       roughness = 0.12;
       metalness = 0.85;
-      envMapIntensity = 1.0;
+      envMapIntensity = 0.95;
     } else if (name.includes('red')) {
-      baseColor.setHex(0xd62828);
-      roughness = 0.48;
+      baseColor.setHex(0xc92525);
+      roughness = 0.5;
       metalness = 0.14;
     } else if (name.includes('pylon')) {
-      baseColor.setHex(0xf97316);
-      roughness = 0.42;
+      baseColor.setHex(0xeb6714);
+      roughness = 0.45;
       metalness = 0.08;
     } else if (name.includes('grey')) {
-      baseColor.setHex(variant === 'barrier_white' ? 0xe2e8f0 : 0x64748b);
-      roughness = 0.52;
-      metalness = variant === 'barrier_white' ? 0.12 : 0.35;
+      baseColor.setHex(variant === 'barrier_white' ? 0xcad3de : 0x566475);
+      roughness = 0.58;
+      metalness = variant === 'barrier_white' ? 0.1 : 0.32;
     } else if (name.includes('default')) {
-      baseColor.setHex(0xcbd5e1);
-      roughness = 0.62;
-      metalness = 0.18;
+      baseColor.setHex(0xb8c2cf);
+      roughness = 0.66;
+      metalness = 0.16;
     } else if (name.includes('road')) {
-      baseColor.setHex(0x272e3a);
-      roughness = 0.72;
-      metalness = 0.15;
+      baseColor.setHex(0x242a36);
+      roughness = 0.74;
+      metalness = 0.14;
     }
   } else if (variant === 'night_city') {
-    roughness = 0.48;
-    metalness = 0.32;
-    envMapIntensity = 0.85;
+    roughness = 0.44;
+    metalness = 0.36;
+    envMapIntensity = 0.72;
     if (map) {
-      baseColor.setHex(0xcbd5e1);
+      baseColor.setHex(0xaab7c7);
       emissiveHex = 0x5ec2f5;
-      emissiveIntensity = 0.2;
+      emissiveIntensity = 0.25;
     }
   }
 
@@ -425,6 +420,12 @@ function upgradeMaterialForPbr(
     envMapIntensity,
   });
   std.userData.sharedEnvMat = true;
+  if (variant === 'light_post' && name.includes('pylon')) {
+    std.userData.isLampBulb = true;
+  }
+  if (variant === 'night_city' && map) {
+    std.userData.isCityWindow = true;
+  }
   return std;
 }
 
