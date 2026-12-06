@@ -422,7 +422,7 @@ export const GarageModal: React.FC<GarageModalProps> = ({
       <div className="shrink-0 space-y-1.5 sm:space-y-2 [@media(max-height:540px)]:space-y-0.5">
         {/* Category Tabs + Prev/Next Controls */}
         <div className="pointer-events-auto flex items-center justify-between gap-2">
-          <div className="inline-flex items-center gap-1 p-1 [@media(max-height:540px)]:p-0.5 rounded-sm bg-[#16110e]/75 backdrop-blur-md border border-orange-200/15 overflow-x-auto no-scrollbar min-w-0">
+          <div className="inline-flex items-center gap-1 p-1 [@media(max-height:540px)]:p-0.5 rounded-sm bg-[#16110e]/90 border border-orange-200/15 overflow-x-auto no-scrollbar min-w-0">
             {CATEGORY_TABS.map((tab) => {
               const active = category === tab;
               return (

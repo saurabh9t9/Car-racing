@@ -13,7 +13,6 @@ import {
   ToneMappingMode,
   VignetteEffect,
 } from 'postprocessing';
-import type { Water } from 'three/examples/jsm/objects/Water.js';
 import type { GraphicsProfile } from '../shared/graphicsQuality';
 import type { TrackTheme, WeatherPreset } from '../shared/types';
 import { resolveWaterAppearance } from '../shared/waterPlacement';
@@ -21,7 +20,7 @@ import {
   resolveEnvironmentLighting,
   type EnvironmentLightingProfile,
 } from '../shared/weather';
-import { updateReflectiveWater } from './waterUtils';
+import type { ManagedWaterSurface } from './waterUtils';
 
 export interface RoadWeatherUniforms {
   uWetness: { value: number };
@@ -33,7 +32,7 @@ export interface RoadWeatherUniforms {
 export interface TrackWeatherBindings {
   theme: TrackTheme;
   oceanMat?: THREE.MeshStandardMaterial | null;
-  waters?: Water[];
+  waters?: ManagedWaterSurface[];
   terrainMat: THREE.MeshStandardMaterial;
   roadMat: THREE.MeshStandardMaterial;
   roadWeatherUniforms: RoadWeatherUniforms;
@@ -41,6 +40,7 @@ export interface TrackWeatherBindings {
   lampBulbMats: THREE.MeshStandardMaterial[];
   cityWindowMats: THREE.MeshStandardMaterial[];
   lightPostPositions: Array<{ x: number; y: number; z: number; rotY: number }>;
+  updateBiomeLandmarks?: (dt: number, elapsedSec: number, nightGlowFactor: number) => void;
 }
 
 interface ActiveWeatherState {
@@ -96,6 +96,7 @@ interface ActiveWeatherState {
 
 const MAX_RAIN = 420;
 const MAX_SNOW = 220;
+const MAX_BIOME_PARTICLES = 130;
 
 const SKY_VERTEX_SHADER = /* glsl */ `
 varying vec3 vWorldDir;
@@ -143,9 +144,9 @@ float noise2(vec2 p) {
 
 float fbmClouds(vec2 p) {
   float v = 0.0;
-  float a = 0.52;
+  float a = 0.54;
   mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
-  for (int i = 0; i < 4; i++) {
+  for (int i = 0; i < 3; i++) {
     v += a * noise2(p);
     p = rot * p * 2.04 + vec2(13.1, 7.7);
     a *= 0.5;
@@ -153,9 +154,22 @@ float fbmClouds(vec2 p) {
   return v;
 }
 
+float fbmCloudsDetail(vec2 p) {
+  mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
+  float v = 0.62 * noise2(p);
+  p = rot * p * 2.04 + vec2(13.1, 7.7);
+  v += 0.31 * noise2(p);
+  return v;
+}
+
 void main() {
   vec3 dir = normalize(vWorldDir);
   float y = clamp(dir.y, -0.25, 1.0);
+  if (y <= -0.02) {
+    gl_FragColor = vec4(uFogColor, 1.0);
+    return;
+  }
+
   float horizonUp = smoothstep(-0.04, 0.72, y);
 
   // Atmospheric gradient + subtle warm/cool horizon scatter
@@ -163,7 +177,11 @@ void main() {
 
   // Solar / lunar disc & Mie forward scattering halo
   float sunCos = max(dot(dir, normalize(uSunDir)), 0.0);
-  float mieGlow = pow(sunCos, 6.0) * 0.32 + pow(sunCos, 36.0) * 0.45;
+  float s2 = sunCos * sunCos;
+  float s4 = s2 * s2;
+  float s6 = s4 * s2;
+  float s32 = s4 * s4 * s4 * s4;
+  float mieGlow = s6 * 0.32 + s32 * 0.45;
   float sunDisc = smoothstep(0.9965, 0.9992, sunCos) * 1.45;
   sky += uSunColor * (mieGlow + sunDisc) * uSunDiscIntensity * smoothstep(-0.08, 0.14, y);
 
@@ -181,7 +199,7 @@ void main() {
     }
   }
 
-  // Volumetric-style 2-layer animated clouds projected onto upper sky plane
+  // Volumetric-style clouds projected onto upper sky plane
   if (y > 0.005 && uCloudCoverage > 0.02) {
     float invY = 1.0 / max(y + 0.16, 0.16);
     vec2 cloudUv = dir.xz * invY * 0.62;
@@ -194,14 +212,15 @@ void main() {
     float density = density1;
     float lightSample = n1;
     if (uCloudLayers > 1.5) {
-      float n2 = fbmClouds(cloudUv * 1.85 - wind * 1.35 + vec2(4.2, -2.8));
+      float n2 = fbmCloudsDetail(cloudUv * 1.85 - wind * 1.35 + vec2(4.2, -2.8));
       float density2 = smoothstep(threshold - 0.05, threshold + 0.32, n2) * 0.68;
       density = clamp(density1 + density2 * (1.0 - density1 * 0.65), 0.0, 1.0);
       lightSample = mix(n1, n2, 0.42);
     }
 
     // Cloud self-shadow + silver lining facing sun + storm belly darkening
-    float silverLining = pow(sunCos, 8.0) * (1.0 - density * 0.55) * 0.85;
+    float s8 = s4 * s4;
+    float silverLining = s8 * (1.0 - density * 0.55) * 0.85;
     float shade = clamp(1.0 - lightSample * (0.45 + uCloudDarkness * 0.65), 0.05, 1.0);
     vec3 cloudCol = mix(uCloudBase, uCloudHighlight, shade);
     cloudCol += uSunColor * silverLining * (0.35 + uSunDiscIntensity * 0.5);
@@ -305,6 +324,14 @@ export class WeatherController {
   private readonly snowPositions = new Float32Array(MAX_SNOW * 3);
   private readonly snowPhases = new Float32Array(MAX_SNOW);
 
+  // Instanced ambient biome particles (sakura petals, alpine flecks, coastal mist motes, canyon dust, midnight embers)
+  private readonly biomeParticleMesh: THREE.InstancedMesh;
+  private readonly biomeParticleMaterial: THREE.MeshBasicMaterial;
+  private readonly biomePositions = new Float32Array(MAX_BIOME_PARTICLES * 3);
+  private readonly biomePhases = new Float32Array(MAX_BIOME_PARTICLES);
+  private biomeThemeConfigured: TrackTheme | null = null;
+  private biomeElapsedSec = 0;
+
   // Track material bindings
   private trackBindings: TrackWeatherBindings | null = null;
 
@@ -336,6 +363,11 @@ export class WeatherController {
   private readonly _dummy = new THREE.Object3D();
   private readonly _targetColor = new THREE.Color();
   private readonly _waterSunColor = new THREE.Color();
+  private readonly _waterBodyColor = new THREE.Color(0x0b789e);
+  private _waterDistortion = 1.65;
+  private _waterStateInitialized = false;
+  private _lastShadowTargetX = Number.NaN;
+  private _lastShadowTargetZ = Number.NaN;
   private readonly _targetSunDir = new THREE.Vector3();
   private readonly _flashWhite = new THREE.Color(0xdbeafe);
 
@@ -438,6 +470,27 @@ export class WeatherController {
     }
     this.scene.add(this.snowMesh);
 
+    // 5. Instanced Ambient Biome Particles (0 GC, scaled by graphicsProfile.particleCount)
+    const biomeGeo = new THREE.PlaneGeometry(0.18, 0.14);
+    this.biomeParticleMaterial = new THREE.MeshBasicMaterial({
+      color: 0xf9a8d4,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.biomeParticleMesh = new THREE.InstancedMesh(biomeGeo, this.biomeParticleMaterial, MAX_BIOME_PARTICLES);
+    this.biomeParticleMesh.frustumCulled = false;
+    this.biomeParticleMesh.visible = false;
+    this.biomeParticleMesh.renderOrder = 4;
+    for (let i = 0; i < MAX_BIOME_PARTICLES; i++) {
+      this.biomePositions[i * 3] = (Math.random() - 0.5) * 68;
+      this.biomePositions[i * 3 + 1] = 0.6 + Math.random() * 14;
+      this.biomePositions[i * 3 + 2] = (Math.random() - 0.5) * 68;
+      this.biomePhases[i] = Math.random() * Math.PI * 2;
+    }
+    this.scene.add(this.biomeParticleMesh);
+
     this.applyLightsAndAtmosphere();
   }
 
@@ -465,15 +518,22 @@ export class WeatherController {
   }
 
   public setGraphicsProfile(profile: GraphicsProfile, width: number, height: number): void {
+    // Only engage EffectComposer when Bloom or SSAO is actually active; direct render uses native hardware MSAA + ACESFilmicToneMapping
+    const useComposer =
+      !this.isSoftwareGl &&
+      profile.postProcessing &&
+      (profile.bloom || profile.ssao) &&
+      !this.composerFailed;
+
     const needsRebuild =
-      profile.postProcessing !== this.composerEnabled ||
+      useComposer !== this.composerEnabled ||
       profile.bloom !== this.builtBloom ||
       profile.ssao !== this.builtSsao;
 
     this.graphicsProfile = profile;
     this.skyMaterial.uniforms.uCloudLayers.value = profile.cloudLayers;
 
-    if (!this.isSoftwareGl && profile.postProcessing && !this.composerFailed) {
+    if (useComposer) {
       if (needsRebuild || !this.composer) {
         this.rebuildComposer(width, height);
       } else {
@@ -497,14 +557,19 @@ export class WeatherController {
 
   public onContextRestored(width: number, height: number): void {
     this.composerFailed = false;
-    if (!this.isSoftwareGl && this.graphicsProfile.postProcessing) {
+    if (!this.isSoftwareGl && this.graphicsProfile.postProcessing && (this.graphicsProfile.bloom || this.graphicsProfile.ssao)) {
       this.rebuildComposer(width, height);
     }
   }
 
   private rebuildComposer(width: number, height: number): void {
     this.disposeComposer();
-    if (this.isSoftwareGl || !this.graphicsProfile.postProcessing || this.composerFailed) {
+    if (
+      this.isSoftwareGl ||
+      !this.graphicsProfile.postProcessing ||
+      (!this.graphicsProfile.bloom && !this.graphicsProfile.ssao) ||
+      this.composerFailed
+    ) {
       this.composerEnabled = false;
       return;
     }
@@ -533,19 +598,19 @@ export class WeatherController {
       let normalPass: NormalPass | null = null;
       let ssaoEffect: SSAOEffect | null = null;
       if (this.graphicsProfile.ssao) {
-        normalPass = new NormalPass(this.scene, this.camera, { resolutionScale: 0.5 });
+        normalPass = new NormalPass(this.scene, this.camera, { resolutionScale: 0.35 });
         composer.addPass(normalPass);
         ssaoEffect = new SSAOEffect(this.camera, normalPass.texture, {
           blendFunction: BlendFunction.MULTIPLY,
           distanceScaling: true,
           depthAwareUpsampling: true,
-          samples: 9,
-          rings: 7,
+          samples: 6,
+          rings: 3,
           radius: 0.16,
-          intensity: 1.1,
+          intensity: 1.05,
           bias: 0.035,
           luminanceInfluence: 0.7,
-          resolutionScale: 0.5,
+          resolutionScale: 0.35,
         });
         effects.push(ssaoEffect);
       }
@@ -558,7 +623,8 @@ export class WeatherController {
           luminanceSmoothing: 0.2,
           intensity: this.current.bloomIntensity,
           radius: this.current.bloomRadius,
-          levels: 5,
+          levels: this.graphicsProfile.ssao ? 4 : 3,
+          resolutionScale: 0.5,
         });
         effects.push(bloomEffect);
       }
@@ -696,6 +762,7 @@ export class WeatherController {
     c.vignetteOffset += (tgt.vignetteOffset - c.vignetteOffset) * alpha;
 
     this.cloudTime += dt * c.cloudSpeed;
+    this.biomeElapsedSec += dt;
 
     // 2. Garage hides sky/weather particles & uses clean studio showcase fog
     const showRaceEnv = !opts.isGarage;
@@ -704,6 +771,7 @@ export class WeatherController {
       this.scene.fog = null;
       this.rainMesh.visible = false;
       this.snowMesh.visible = false;
+      this.biomeParticleMesh.visible = false;
       return;
     }
     this.scene.fog = this.fog;
@@ -733,21 +801,39 @@ export class WeatherController {
     this.skyMesh.position.copy(opts.cameraPos);
     this.applyLightsAndAtmosphere();
 
-    // 5. Follow keyLight shadow frustum cleanly around player car
-    this.keyLight.position.set(
-      opts.playerPos.x + c.sunDirection.x * 85,
-      Math.max(18, c.sunDirection.y * 92),
-      opts.playerPos.z + c.sunDirection.z * 85,
-    );
-    this.keyLight.target.position.set(opts.playerPos.x, opts.playerPos.y, opts.playerPos.z);
-    this.keyLight.target.updateMatrixWorld();
+    // 5. Follow keyLight shadow frustum around player car with 0.5m texel snapping (reduces shadow shimmer & updates)
+    const snapX = Math.round(opts.playerPos.x * 2) * 0.5;
+    const snapZ = Math.round(opts.playerPos.z * 2) * 0.5;
+    if (snapX !== this._lastShadowTargetX || snapZ !== this._lastShadowTargetZ || !this.keyLight.castShadow) {
+      this._lastShadowTargetX = snapX;
+      this._lastShadowTargetZ = snapZ;
+      this.keyLight.position.set(
+        snapX + c.sunDirection.x * 85,
+        Math.max(18, c.sunDirection.y * 92),
+        snapZ + c.sunDirection.z * 85,
+      );
+      this.keyLight.target.position.set(snapX, opts.playerPos.y, snapZ);
+      this.keyLight.target.updateMatrixWorld();
+    } else {
+      this.keyLight.position.set(
+        snapX + c.sunDirection.x * 85,
+        Math.max(18, c.sunDirection.y * 92),
+        snapZ + c.sunDirection.z * 85,
+      );
+    }
 
-    // 6. Track materials
+    // 6. Track materials, water shaders, & animated biome landmarks
     this.applyTrackMaterials(dt);
+    this.trackBindings?.updateBiomeLandmarks?.(
+      dt,
+      this.biomeElapsedSec,
+      Math.max(c.lampIntensity, c.floodlightIntensity),
+    );
 
-    // 7. Precipitation
+    // 7. Precipitation & Ambient Biome Particles
     this.updateRain(dt, opts.cameraPos);
     this.updateSnow(dt, opts.cameraPos);
+    this.updateBiomeParticles(dt, opts.cameraPos);
 
     // 8. Update post-processing uniforms
     this.syncPostProcessingUniforms();
@@ -804,29 +890,31 @@ export class WeatherController {
     bindings.terrainMat.color.copy(c.terrainColor);
     if (bindings.waters && bindings.waters.length > 0) {
       const appearance = resolveWaterAppearance(bindings.theme, this.targetProfile.weather);
-      const blendAlpha = dt <= 0 ? 1 : 1 - Math.exp(-dt * 2.8);
+      const blendAlpha = dt <= 0 || !this._waterStateInitialized ? 1 : 1 - Math.exp(-dt * 2.8);
       this._targetColor.setHex(appearance.waterColorHex);
+      if (blendAlpha >= 1) {
+        this._waterBodyColor.copy(this._targetColor);
+        this._waterDistortion = appearance.distortionScale;
+      } else {
+        this._waterBodyColor.lerp(this._targetColor, blendAlpha);
+        this._waterDistortion += (appearance.distortionScale - this._waterDistortion) * blendAlpha;
+      }
+      this._waterStateInitialized = true;
       this._waterSunColor.copy(c.sunColor).lerp(this._flashWhite, this.lightningFlash * 0.65);
 
       for (let i = 0; i < bindings.waters.length; i++) {
         const water = bindings.waters[i];
-        const currentWaterCol = water.material?.uniforms?.waterColor?.value as THREE.Color | undefined;
-        if (currentWaterCol) {
-          if (dt <= 0) currentWaterCol.copy(this._targetColor);
-          else currentWaterCol.lerp(this._targetColor, blendAlpha);
-        }
-        const currentDist = water.material?.uniforms?.distortionScale?.value as number | undefined;
-        const nextDist =
-          typeof currentDist === 'number' && dt > 0
-            ? currentDist + (appearance.distortionScale - currentDist) * blendAlpha
-            : appearance.distortionScale;
-
-        updateReflectiveWater(water, {
+        water.update({
           dt,
           waveSpeed: appearance.waveSpeed,
           sunDirection: c.sunDirection,
           sunColor: this._waterSunColor,
-          distortionScale: nextDist,
+          waterColor: this._waterBodyColor,
+          skyHorizonColor: c.skyColor,
+          skyZenithColor: c.skyZenithColor,
+          fogColor: this.fog.color,
+          fogDensity: this.fog.density,
+          distortionScale: this._waterDistortion,
           rippleSize: appearance.rippleSize,
         });
       }
@@ -874,7 +962,7 @@ export class WeatherController {
       m.emissive.copy(c.lampColor);
       m.emissiveIntensity = 0.25 + c.lampIntensity * 2.2;
     }
-    const cityWindowGlow = 0.14 + Math.max(c.lampIntensity, c.floodlightIntensity) * 0.48;
+    const cityWindowGlow = 0.28 + Math.max(c.lampIntensity, c.floodlightIntensity) * 0.65;
     for (let i = 0; i < bindings.cityWindowMats.length; i++) {
       bindings.cityWindowMats[i].emissiveIntensity = cityWindowGlow;
     }
@@ -983,6 +1071,83 @@ export class WeatherController {
     this.snowMesh.instanceMatrix.needsUpdate = true;
   }
 
+  private updateBiomeParticles(dt: number, cameraPos: THREE.Vector3): void {
+    const theme = this.trackBindings?.theme;
+    if (!theme) {
+      this.biomeParticleMesh.visible = false;
+      return;
+    }
+
+    // Reduce decorative biome motes during heavy storm/blizzard so rain/snow stay legible
+    if (this.current.rainIntensity > 0.72 || this.current.snowAmount > 0.75) {
+      this.biomeParticleMesh.visible = false;
+      return;
+    }
+
+    if (this.biomeThemeConfigured !== theme) {
+      this.biomeThemeConfigured = theme;
+      if (theme === 'sakura') {
+        this.biomeParticleMaterial.color.setHex(0xffb8d9);
+        this.biomeParticleMaterial.opacity = 0.9;
+      } else if (theme === 'sunset') {
+        this.biomeParticleMaterial.color.setHex(0xfdba74);
+        this.biomeParticleMaterial.opacity = 0.55;
+      } else if (theme === 'coastal') {
+        this.biomeParticleMaterial.color.setHex(0xe0f2fe);
+        this.biomeParticleMaterial.opacity = 0.5;
+      } else if (theme === 'midnight') {
+        this.biomeParticleMaterial.color.setHex(0x7dd3fc);
+        this.biomeParticleMaterial.opacity = 0.55;
+      } else {
+        // alpine
+        this.biomeParticleMaterial.color.setHex(0xd9f99d);
+        this.biomeParticleMaterial.opacity = 0.55;
+      }
+    }
+
+    const baseRatio = theme === 'sakura' ? 0.92 : 0.45;
+    const activeCount = Math.max(
+      14,
+      Math.min(MAX_BIOME_PARTICLES, Math.round(this.graphicsProfile.particleCount * baseRatio)),
+    );
+    this.biomeParticleMesh.visible = true;
+    this.biomeParticleMesh.count = activeCount;
+
+    const nowSec = this.biomeElapsedSec;
+    const fallRate = theme === 'sakura' ? 1.55 : theme === 'alpine' ? 1.35 : 0.55;
+    const driftSpeed = theme === 'coastal' ? 3.2 : theme === 'sakura' ? 2.1 : 1.5;
+
+    for (let i = 0; i < activeCount; i++) {
+      const idx = i * 3;
+      const phase = this.biomePhases[i];
+      this.biomePositions[idx] += (driftSpeed + Math.sin(nowSec * 1.1 + phase) * 1.2) * dt;
+      this.biomePositions[idx + 1] -= fallRate * (0.7 + (i % 4) * 0.2) * dt;
+      this.biomePositions[idx + 2] += (Math.cos(nowSec * 0.9 + phase * 1.2) * 1.3) * dt;
+
+      if (this.biomePositions[idx + 1] < 0.3) {
+        this.biomePositions[idx] = (Math.random() - 0.5) * 68;
+        this.biomePositions[idx + 1] = 12 + Math.random() * 4;
+        this.biomePositions[idx + 2] = (Math.random() - 0.5) * 68;
+      }
+      if (this.biomePositions[idx] < -34) this.biomePositions[idx] += 68;
+      else if (this.biomePositions[idx] > 34) this.biomePositions[idx] -= 68;
+      if (this.biomePositions[idx + 2] < -34) this.biomePositions[idx + 2] += 68;
+      else if (this.biomePositions[idx + 2] > 34) this.biomePositions[idx + 2] -= 68;
+
+      this._dummy.position.set(
+        cameraPos.x + this.biomePositions[idx],
+        this.biomePositions[idx + 1],
+        cameraPos.z + this.biomePositions[idx + 2],
+      );
+      this._dummy.rotation.set(nowSec * 1.6 + phase, phase + nowSec, nowSec * 1.2);
+      const s = theme === 'sakura' ? 1.15 + (i % 3) * 0.35 : 0.65 + (i % 3) * 0.2;
+      this._dummy.scale.set(s, s, s);
+      this._dummy.updateMatrix();
+      this.biomeParticleMesh.setMatrixAt(i, this._dummy.matrix);
+    }
+    this.biomeParticleMesh.instanceMatrix.needsUpdate = true;
+  }
+
   private syncPostProcessingUniforms(): void {
     const c = this.current;
     if (this.bloomEffect) {
@@ -1045,5 +1210,9 @@ export class WeatherController {
     this.scene.remove(this.snowMesh);
     this.snowMesh.geometry.dispose();
     this.snowMaterial.dispose();
+
+    this.scene.remove(this.biomeParticleMesh);
+    this.biomeParticleMesh.geometry.dispose();
+    this.biomeParticleMaterial.dispose();
   }
 }

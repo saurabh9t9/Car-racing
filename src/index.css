@@ -177,19 +177,17 @@ input[type='range'].smooth-volume-slider::-moz-range-thumb {
   scrollbar-width: none;
 }
 
-/* Frosted glassmorphism button system preserving existing warm racing color gradings */
+/* Smoked carbon translucent button system (zero GPU framebuffer backdrop-filter readback) */
 .glass-btn-primary {
-  background: linear-gradient(135deg, rgba(255, 90, 0, 0.90) 0%, rgba(255, 77, 46, 0.84) 52%, rgba(255, 178, 56, 0.88) 100%);
+  background: linear-gradient(135deg, rgba(255, 90, 0, 0.94) 0%, rgba(255, 77, 46, 0.90) 52%, rgba(255, 178, 56, 0.94) 100%);
   border: 1px solid rgba(255, 210, 148, 0.48);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.42),
     inset 0 -1px 0 rgba(120, 25, 0, 0.28),
     0 6px 22px rgba(255, 82, 24, 0.28);
-  backdrop-filter: blur(12px) saturate(140%);
-  -webkit-backdrop-filter: blur(12px) saturate(140%);
 }
 .glass-btn-primary:hover:not(:disabled) {
-  background: linear-gradient(135deg, rgba(255, 108, 28, 0.95) 0%, rgba(255, 92, 56, 0.90) 52%, rgba(255, 198, 88, 0.94) 100%);
+  background: linear-gradient(135deg, rgba(255, 108, 28, 0.98) 0%, rgba(255, 92, 56, 0.95) 52%, rgba(255, 198, 88, 0.98) 100%);
   border-color: rgba(255, 226, 178, 0.72);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.55),
@@ -197,17 +195,15 @@ input[type='range'].smooth-volume-slider::-moz-range-thumb {
 }
 
 .glass-btn-dark {
-  background: linear-gradient(180deg, rgba(30, 35, 44, 0.58) 0%, rgba(12, 15, 20, 0.76) 100%);
+  background: linear-gradient(180deg, rgba(28, 33, 42, 0.84) 0%, rgba(12, 15, 20, 0.92) 100%);
   border: 1px solid rgba(255, 50, 30, 0.38);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.16),
     inset 0 -1px 0 rgba(0, 0, 0, 0.35),
     0 6px 20px rgba(0, 0, 0, 0.42);
-  backdrop-filter: blur(12px) saturate(130%);
-  -webkit-backdrop-filter: blur(12px) saturate(130%);
 }
 .glass-btn-dark:hover:not(:disabled) {
-  background: linear-gradient(180deg, rgba(44, 48, 58, 0.68) 0%, rgba(18, 22, 30, 0.82) 100%);
+  background: linear-gradient(180deg, rgba(40, 44, 54, 0.90) 0%, rgba(18, 22, 30, 0.95) 100%);
   border-color: rgba(255, 90, 0, 0.76);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.24),
@@ -215,88 +211,57 @@ input[type='range'].smooth-volume-slider::-moz-range-thumb {
 }
 
 .glass-btn-subtle {
-  background: linear-gradient(180deg, rgba(34, 30, 34, 0.56) 0%, rgba(15, 14, 18, 0.74) 100%);
+  background: linear-gradient(180deg, rgba(32, 28, 32, 0.82) 0%, rgba(15, 14, 18, 0.90) 100%);
   border: 1px solid rgba(255, 255, 255, 0.15);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.14),
     0 4px 16px rgba(0, 0, 0, 0.32);
-  backdrop-filter: blur(10px) saturate(125%);
-  -webkit-backdrop-filter: blur(10px) saturate(125%);
 }
 .glass-btn-subtle:hover:not(:disabled) {
-  background: linear-gradient(180deg, rgba(48, 40, 42, 0.66) 0%, rgba(22, 18, 20, 0.82) 100%);
+  background: linear-gradient(180deg, rgba(44, 37, 39, 0.88) 0%, rgba(22, 18, 20, 0.94) 100%);
   border-color: rgba(255, 150, 72, 0.42);
 }
 
 .glass-btn-orange-soft {
-  background: linear-gradient(180deg, rgba(255, 90, 0, 0.30) 0%, rgba(255, 77, 46, 0.16) 100%);
+  background: linear-gradient(180deg, rgba(255, 90, 0, 0.34) 0%, rgba(36, 16, 12, 0.82) 100%);
   border: 1px solid rgba(255, 128, 46, 0.78);
   box-shadow:
     inset 0 1px 0 rgba(255, 214, 170, 0.34),
     0 0 16px rgba(255, 77, 46, 0.28);
-  backdrop-filter: blur(10px) saturate(135%);
-  -webkit-backdrop-filter: blur(10px) saturate(135%);
 }
 
 .glass-btn-hud {
-  background: linear-gradient(180deg, rgba(32, 24, 20, 0.56) 0%, rgba(15, 12, 14, 0.72) 100%);
+  background: linear-gradient(180deg, rgba(28, 21, 18, 0.82) 0%, rgba(14, 11, 13, 0.88) 100%);
   border: 1.5px solid rgba(255, 118, 36, 0.65);
   box-shadow:
     inset 0 1px 0 rgba(255, 214, 165, 0.24),
     0 0 14px rgba(255, 90, 0, 0.20);
-  backdrop-filter: blur(8px) saturate(130%);
-  -webkit-backdrop-filter: blur(8px) saturate(130%);
 }
 .glass-btn-hud:hover:not(:disabled) {
-  background: linear-gradient(180deg, rgba(48, 32, 24, 0.68) 0%, rgba(24, 16, 14, 0.80) 100%);
+  background: linear-gradient(180deg, rgba(44, 29, 22, 0.88) 0%, rgba(22, 15, 13, 0.94) 100%);
   border-color: rgba(255, 178, 56, 0.90);
 }
 
 .glass-btn-emerald {
-  background: linear-gradient(135deg, rgba(16, 185, 129, 0.86) 0%, rgba(5, 150, 105, 0.84) 100%);
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.92) 0%, rgba(5, 150, 105, 0.90) 100%);
   border: 1px solid rgba(167, 243, 208, 0.52);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.38),
     0 6px 20px rgba(16, 185, 129, 0.28);
-  backdrop-filter: blur(10px) saturate(130%);
-  -webkit-backdrop-filter: blur(10px) saturate(130%);
 }
 
 .glass-panel {
-  background: rgba(16, 14, 18, 0.76);
+  background: rgba(16, 14, 18, 0.88);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.10),
     0 16px 48px rgba(0, 0, 0, 0.58);
-  backdrop-filter: blur(14px) saturate(125%);
-  -webkit-backdrop-filter: blur(14px) saturate(125%);
 }
 
 .glass-fullscreen {
   background:
     radial-gradient(circle at 18% 8%, rgba(255, 90, 0, 0.16) 0%, transparent 45%),
     radial-gradient(circle at 85% 88%, rgba(255, 178, 56, 0.12) 0%, transparent 46%),
-    rgba(11, 11, 16, 0.85);
-  backdrop-filter: blur(18px) saturate(135%);
-  -webkit-backdrop-filter: blur(18px) saturate(135%);
-}
-
-html[data-software-gl='1'] .glass-btn-primary,
-html[data-software-gl='1'] .glass-btn-dark,
-html[data-software-gl='1'] .glass-btn-subtle,
-html[data-software-gl='1'] .glass-btn-orange-soft,
-html[data-software-gl='1'] .glass-btn-hud,
-html[data-software-gl='1'] .glass-btn-emerald,
-html[data-software-gl='1'] .glass-panel,
-html[data-software-gl='1'] .glass-fullscreen {
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-}
-
-html[data-software-gl='1'] .glass-fullscreen {
-  background:
-    radial-gradient(circle at 18% 8%, rgba(255, 90, 0, 0.16) 0%, transparent 45%),
-    radial-gradient(circle at 85% 88%, rgba(255, 178, 56, 0.12) 0%, transparent 46%),
-    rgba(11, 11, 16, 0.93);
+    rgba(11, 11, 16, 0.92);
 }
 
 /* Scoped Track-Builder Studio Smoked Carbon Motorsport Glassmorphism */
@@ -311,9 +276,7 @@ html[data-software-gl='1'] .glass-fullscreen {
 }
 
 .track-studio-root .glass-panel-2d {
-  background: linear-gradient(180deg, rgba(24, 26, 33, 0.78) 0%, rgba(12, 13, 18, 0.85) 100%);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  background: linear-gradient(180deg, rgba(24, 26, 33, 0.88) 0%, rgba(12, 13, 18, 0.94) 100%);
   border: 1px solid rgba(234, 88, 12, 0.38);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.09),

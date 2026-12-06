@@ -29,7 +29,7 @@ export const INITIAL_STUDIO_ENV: EnvironmentConfig = {
   ambientBoost: 1.0,
   floodlightsOn: false,
   showMountains: true,
-  mountainAssetId: null,
+  mountainAssetId: 'proj_env_rocks_peak_cliff_mountain_rock',
   mountainScale: 1.0,
   mountainDistance: 385,
 };

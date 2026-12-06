@@ -1,6 +1,8 @@
 export type GraphicsQuality = 'LOW' | 'MEDIUM' | 'HIGH' | 'ULTRA' | 'AUTO';
 export type GraphicsLevel = Exclude<GraphicsQuality, 'AUTO'>;
 
+export type WaterRenderMode = 'lightweight-flow' | 'planar-reflective';
+
 export interface GraphicsProfile {
   pixelRatioCap: number;
   shadowMapSize: number;
@@ -14,6 +16,14 @@ export interface GraphicsProfile {
   cloudLayers: 1 | 2;
   rainCount: number;
   headlightLights: boolean;
+  reflectiveWater: boolean;
+}
+
+export function resolveWaterRenderMode(
+  profile: Pick<GraphicsProfile, 'reflectiveWater'>,
+  isSoftwareGl: boolean,
+): WaterRenderMode {
+  return !isSoftwareGl && profile.reflectiveWater ? 'planar-reflective' : 'lightweight-flow';
 }
 
 export const GRAPHICS_PROFILES: Record<GraphicsLevel, GraphicsProfile> = {
@@ -30,6 +40,7 @@ export const GRAPHICS_PROFILES: Record<GraphicsLevel, GraphicsProfile> = {
     cloudLayers: 1,
     rainCount: 90,
     headlightLights: false,
+    reflectiveWater: false,
   },
   MEDIUM: {
     pixelRatioCap: 1.0,
@@ -38,12 +49,13 @@ export const GRAPHICS_PROFILES: Record<GraphicsLevel, GraphicsProfile> = {
     sceneryDistance: 135,
     opponentDistance: 105,
     particleCount: 95,
-    postProcessing: true,
+    postProcessing: false,
     bloom: false,
     ssao: false,
     cloudLayers: 1,
     rainCount: 160,
     headlightLights: false,
+    reflectiveWater: false,
   },
   HIGH: {
     pixelRatioCap: 1.25,
@@ -58,6 +70,7 @@ export const GRAPHICS_PROFILES: Record<GraphicsLevel, GraphicsProfile> = {
     cloudLayers: 2,
     rainCount: 280,
     headlightLights: true,
+    reflectiveWater: true,
   },
   ULTRA: {
     pixelRatioCap: 1.5,
@@ -72,6 +85,7 @@ export const GRAPHICS_PROFILES: Record<GraphicsLevel, GraphicsProfile> = {
     cloudLayers: 2,
     rainCount: 420,
     headlightLights: true,
+    reflectiveWater: true,
   },
 };
 
@@ -95,47 +109,47 @@ export const GRAPHICS_QUALITY_SPECS: readonly GraphicsQualitySpec[] = [
     scenery: '95–185m LOD',
     opponents: '80–145m',
     particles: '60–140 FX',
-    summary: 'Adaptive scale · Targets 60+ FPS · Dynamic LOD, shadows & color grading',
+    summary: 'Adaptive scale · Targets up to 120 FPS · Dynamic LOD, shadows & water mode',
   },
   {
     id: 'LOW',
     label: 'Low',
     resolution: `${GRAPHICS_PROFILES.LOW.pixelRatioCap.toFixed(1)}x DPR`,
-    shadows: 'Shadows Off',
+    shadows: 'Shadows Off · Flow Water',
     scenery: `${GRAPHICS_PROFILES.LOW.sceneryDistance}m Scenery`,
     opponents: `${GRAPHICS_PROFILES.LOW.opponentDistance}m Rivals`,
     particles: `${GRAPHICS_PROFILES.LOW.particleCount} FX`,
-    summary: `${GRAPHICS_PROFILES.LOW.pixelRatioCap.toFixed(1)}x DPR · Shadows Off · ${GRAPHICS_PROFILES.LOW.sceneryDistance}m View · ${GRAPHICS_PROFILES.LOW.opponentDistance}m Rivals · Fast Pass`,
+    summary: `${GRAPHICS_PROFILES.LOW.pixelRatioCap.toFixed(1)}x DPR · Shadows Off · Flow Water Shader · ${GRAPHICS_PROFILES.LOW.sceneryDistance}m View`,
   },
   {
     id: 'MEDIUM',
     label: 'Medium',
     resolution: `${GRAPHICS_PROFILES.MEDIUM.pixelRatioCap.toFixed(1)}x DPR`,
-    shadows: 'Shadows Off',
+    shadows: 'Shadows Off · Flow Water',
     scenery: `${GRAPHICS_PROFILES.MEDIUM.sceneryDistance}m Scenery`,
     opponents: `${GRAPHICS_PROFILES.MEDIUM.opponentDistance}m Rivals`,
     particles: `${GRAPHICS_PROFILES.MEDIUM.particleCount} FX`,
-    summary: `${GRAPHICS_PROFILES.MEDIUM.pixelRatioCap.toFixed(1)}x DPR · ACES Color Grading · ${GRAPHICS_PROFILES.MEDIUM.sceneryDistance}m View · ${GRAPHICS_PROFILES.MEDIUM.particleCount} FX`,
+    summary: `${GRAPHICS_PROFILES.MEDIUM.pixelRatioCap.toFixed(1)}x DPR · ACES Grading · Flow Water Shader · ${GRAPHICS_PROFILES.MEDIUM.sceneryDistance}m View`,
   },
   {
     id: 'HIGH',
     label: 'High',
     resolution: `${GRAPHICS_PROFILES.HIGH.pixelRatioCap}x DPR`,
-    shadows: `${GRAPHICS_PROFILES.HIGH.shadowMapSize}px Shadows`,
+    shadows: `${GRAPHICS_PROFILES.HIGH.shadowMapSize}px Shadows · Reflective Water`,
     scenery: `${GRAPHICS_PROFILES.HIGH.sceneryDistance}m Scenery`,
     opponents: `${GRAPHICS_PROFILES.HIGH.opponentDistance}m Rivals`,
     particles: `${GRAPHICS_PROFILES.HIGH.particleCount} FX`,
-    summary: `${GRAPHICS_PROFILES.HIGH.pixelRatioCap}x DPR · ${GRAPHICS_PROFILES.HIGH.shadowMapSize}px Shadows · Bloom & Grading · ${GRAPHICS_PROFILES.HIGH.sceneryDistance}m View`,
+    summary: `${GRAPHICS_PROFILES.HIGH.pixelRatioCap}x DPR · ${GRAPHICS_PROFILES.HIGH.shadowMapSize}px Shadows · Reflective Water · Bloom`,
   },
   {
     id: 'ULTRA',
     label: 'Ultra',
     resolution: `${GRAPHICS_PROFILES.ULTRA.pixelRatioCap.toFixed(1)}x DPR`,
-    shadows: `${GRAPHICS_PROFILES.ULTRA.shadowMapSize}px Shadows`,
+    shadows: `${GRAPHICS_PROFILES.ULTRA.shadowMapSize}px Shadows · Reflective Water`,
     scenery: `${GRAPHICS_PROFILES.ULTRA.sceneryDistance}m Scenery`,
     opponents: `${GRAPHICS_PROFILES.ULTRA.opponentDistance}m Rivals`,
     particles: `${GRAPHICS_PROFILES.ULTRA.particleCount} FX`,
-    summary: `${GRAPHICS_PROFILES.ULTRA.pixelRatioCap.toFixed(1)}x DPR · ${GRAPHICS_PROFILES.ULTRA.shadowMapSize}px Shadows · Full SSAO & Cinematic Bloom`,
+    summary: `${GRAPHICS_PROFILES.ULTRA.pixelRatioCap.toFixed(1)}x DPR · ${GRAPHICS_PROFILES.ULTRA.shadowMapSize}px Shadows · Full SSAO & Reflective Water`,
   },
 ];
 
@@ -156,9 +170,13 @@ export function stepAdaptiveQualityState(
   fps: number,
   now: number,
   maxAutoLevel: GraphicsLevel = 'HIGH',
+  targetRefreshHz = 60,
 ): { state: AdaptiveQualityState; changed: boolean } {
-  const isLow = fps < 55;
-  const isHigh = fps >= 59;
+  const isHighRefresh = targetRefreshHz > 75;
+  const lowThreshold = isHighRefresh ? Math.min(102, targetRefreshHz * 0.84) : 55;
+  const highThreshold = isHighRefresh ? Math.min(114, targetRefreshHz * 0.94) : 59;
+  const isLow = fps < lowThreshold;
+  const isHigh = fps >= highThreshold;
 
   const lowFpsWindows = isLow ? state.lowFpsWindows + 1 : 0;
   const highFpsWindows = isHigh ? state.highFpsWindows + 1 : 0;

@@ -36,6 +36,11 @@ import {
 import { computeChaseCameraFraming } from '../../shared/chaseCamera';
 import { findClosestTrackSample, resolveTrackBoostPads } from '../utils/spline';
 import { BOOST_DURATION, DEFAULT_CAR_CONFIG } from '../../shared/physics';
+import {
+  GRAPHICS_PROFILES,
+  loadGraphicsQuality,
+  resolveWaterRenderMode,
+} from '../../shared/graphicsQuality';
 import { buildCarRig } from '../../game/carBuilder';
 import { soundEngine } from '../../game/audio';
 import { Camera, ChevronLeft, ChevronRight, RotateCcw, Square } from 'lucide-react';
@@ -915,8 +920,10 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(
 
       const rebuild = async () => {
         let customMountainTemplate: THREE.Group | null = null;
-        if (environment.showMountains !== false && environment.mountainAssetId) {
-          customMountainTemplate = await glbFactory.instantiateAsset(environment.mountainAssetId);
+        if (environment.showMountains !== false) {
+          const targetMountainId =
+            environment.mountainAssetId || 'proj_env_rocks_peak_cliff_mountain_rock';
+          customMountainTemplate = await glbFactory.instantiateAsset(targetMountainId);
         }
         if (cancelled) return;
 
@@ -926,6 +933,12 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(
           eng.trackBuilt = null;
         }
 
+        const q = loadGraphicsQuality();
+        const resolvedLevel = q === 'AUTO' ? 'MEDIUM' : q;
+        const studioWaterMode = resolveWaterRenderMode(
+          GRAPHICS_PROFILES[resolvedLevel],
+          eng.isSoftwareGl,
+        );
         const built = buildTrackSceneObjects(
           track,
           environment.biome,
@@ -937,6 +950,7 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(
             customMountainTemplate,
           },
           eng.isSoftwareGl,
+          studioWaterMode,
         );
         eng.scene.add(built.group);
         eng.trackBuilt = built;
@@ -1059,7 +1073,14 @@ export const Viewport3D = forwardRef<Viewport3DHandle, Viewport3DProps>(
         Math.sin(el),
         Math.cos(el) * Math.cos(az),
       ).normalize();
-      eng.trackBuilt?.updateWater?.(0, _vec3A, pal.sunColor);
+      eng.trackBuilt?.updateWater?.(
+        0,
+        _vec3A,
+        pal.sunColor,
+        pal.fog,
+        environment.fogDensity,
+        pal.sky,
+      );
 
       eng.requestRender();
     }, [environment]);

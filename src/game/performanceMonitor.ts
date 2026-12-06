@@ -3,7 +3,7 @@ import { computeFpsFromFrameMs, type PerformanceTelemetrySnapshot } from '../sha
 import { getAssetPerformanceStats } from './performanceStats';
 
 const PUBLISH_INTERVAL_MS = 500;
-const OBJECT_SCAN_INTERVAL_MS = 1500;
+const OBJECT_SCAN_INTERVAL_MS = 3000;
 
 /** Headless low-frequency sampling of renderer, scene, and GLB asset performance metrics. */
 export class PerformanceMonitor {

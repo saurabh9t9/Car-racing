@@ -14,11 +14,10 @@ import {
   type TrackSample,
 } from '../utils/spline';
 import {
-  createReflectiveWater,
-  disposeReflectiveWater,
-  updateReflectiveWater,
+  createManagedWater,
+  type ManagedWaterSurface,
 } from '../../game/waterUtils';
-import type { Water } from 'three/examples/jsm/objects/Water.js';
+import type { WaterRenderMode } from '../../shared/graphicsQuality';
 import {
   computeSurfaceMetricsForTrack,
   getEmbankmentSkirtSpread,
@@ -36,7 +35,14 @@ export interface BuiltTrackResult {
   surfaceSize: number;
   worldBoundaryRadius: number;
   trackExtent: number;
-  updateWater?: (dt: number, sunDir?: THREE.Vector3, sunColor?: number | THREE.Color) => void;
+  updateWater?: (
+    dt: number,
+    sunDir?: THREE.Vector3,
+    sunColor?: number | THREE.Color,
+    fogColor?: number | THREE.Color,
+    fogDensity?: number,
+    skyColor?: number | THREE.Color,
+  ) => void;
   dispose: () => void;
 }
 
@@ -224,27 +230,65 @@ function buildHorizonPerimeter(
 
   if (options.customMountainTemplate) {
     const template = options.customMountainTemplate;
+    template.updateMatrixWorld(true);
     const box = new THREE.Box3().setFromObject(template);
     const size = new THREE.Vector3();
     box.getSize(size);
     const maxDim = Math.max(size.x, size.y, size.z, 1);
-    const normFactor = (32 * distScale) / maxDim;
+    const normFactor = (48 * distScale) / maxDim;
 
-    const count = 28;
-    for (let i = 0; i < count; i++) {
-      const clone = template.clone(true);
-      const angle = (i / count) * Math.PI * 2 + (i % 3) * 0.05;
-      const dist = baseDist + ((i * 29) % Math.max(12, spreadSpan));
-      const variance = 0.72 + ((i * 19) % 10) * 0.075;
-      const s = normFactor * mScale * variance;
-      clone.scale.set(s * (1.05 + (i % 3) * 0.12), s, s * (1.0 + ((i + 1) % 3) * 0.12));
-      clone.position.set(
-        Math.cos(angle) * dist,
-        -1.2 * mScale * distScale,
-        Math.sin(angle) * dist,
-      );
-      clone.rotation.set(0, angle + ((i * 1.1) % (Math.PI * 2)), 0);
-      group.add(clone);
+    const count = 32;
+    const meshChildren: THREE.Mesh[] = [];
+    template.traverse((child) => {
+      if ((child as THREE.Mesh).isMesh) {
+        meshChildren.push(child as THREE.Mesh);
+      }
+    });
+
+    if (meshChildren.length === 1 && !Array.isArray(meshChildren[0].material)) {
+      const m = meshChildren[0];
+      m.geometry.userData.sharedEnvGeo = true;
+      (m.material as THREE.Material).userData.sharedEnvMat = true;
+      const inst = new THREE.InstancedMesh(m.geometry, m.material, count);
+      inst.castShadow = false;
+      inst.receiveShadow = true;
+      inst.userData.sharedEnvGeo = true;
+
+      const dummy = new THREE.Object3D();
+      const combined = new THREE.Matrix4();
+      for (let i = 0; i < count; i++) {
+        const angle = (i / count) * Math.PI * 2 + (i % 3) * 0.035;
+        const dist = baseDist + ((i * 29) % Math.max(12, spreadSpan));
+        const px = Math.cos(angle) * dist;
+        const pz = Math.sin(angle) * dist;
+        const variance = 0.85 + ((i * 19) % 10) * 0.075;
+        const s = normFactor * mScale * variance;
+        const yawJitter = (((i * 7) % 5) - 2) * 0.14;
+        dummy.position.set(px, -size.y * s * 0.17, pz);
+        dummy.rotation.set(0, Math.atan2(-px, -pz) + yawJitter, 0);
+        dummy.scale.set(s * (1.12 + (i % 3) * 0.12), s, s * (1.0 + ((i + 1) % 3) * 0.12));
+        dummy.updateMatrix();
+        combined.multiplyMatrices(dummy.matrix, m.matrixWorld);
+        inst.setMatrixAt(i, combined);
+      }
+      inst.instanceMatrix.needsUpdate = true;
+      inst.computeBoundingSphere();
+      group.add(inst);
+    } else {
+      for (let i = 0; i < count; i++) {
+        const clone = template.clone(true);
+        const angle = (i / count) * Math.PI * 2 + (i % 3) * 0.035;
+        const dist = baseDist + ((i * 29) % Math.max(12, spreadSpan));
+        const px = Math.cos(angle) * dist;
+        const pz = Math.sin(angle) * dist;
+        const variance = 0.82 + ((i * 19) % 10) * 0.075;
+        const s = normFactor * mScale * variance;
+        const yawJitter = (((i * 7) % 5) - 2) * 0.14;
+        clone.scale.set(s * (1.12 + (i % 3) * 0.12), s, s * (1.0 + ((i + 1) % 3) * 0.12));
+        clone.position.set(px, -size.y * s * 0.17, pz);
+        clone.rotation.set(0, Math.atan2(-px, -pz) + yawJitter, 0);
+        group.add(clone);
+      }
     }
     return { group, disposables };
   }
@@ -291,11 +335,12 @@ export function buildTrackSceneObjects(
   maxAnisotropy: number,
   mountainOptions?: MountainOptions,
   isSoftwareGl = false,
+  waterRenderMode: WaterRenderMode = isSoftwareGl ? 'lightweight-flow' : 'planar-reflective',
 ): BuiltTrackResult {
   const group = new THREE.Group();
   group.name = 'ApexTrackAssembly';
   const disposables: Array<{ dispose: () => void }> = [];
-  let oceanWater: Water | null = null;
+  let oceanWater: ManagedWaterSurface | null = null;
 
   const curve = buildTrackCurve3D(config);
   const totalLength = Math.max(40, curve.getLength());
@@ -335,12 +380,12 @@ export function buildTrackSceneObjects(
   terrainMesh.name = 'GroundTerrain';
   group.add(terrainMesh);
 
-  // Coastal Ocean Rim using Three.js Water.js when coastal biome is active
+  // Coastal Ocean Rim using dual-mode ManagedWaterSurface (lightweight flow on Low/Medium, planar Water.js on High/Ultra)
   if (biome === 'coastal') {
     const oceanInner = Math.max(trackExtent + 35, surfaceMetrics.worldBoundaryRadius * 0.72);
     const oceanOuter = surfaceMetrics.surfaceSize * 0.72;
     const oceanGeo = new THREE.RingGeometry(oceanInner, oceanOuter, 48);
-    oceanWater = createReflectiveWater(oceanGeo, {
+    oceanWater = createManagedWater(oceanGeo, {
       waterColor: 0x0c789e,
       sunColor: 0xfff5e4,
       distortionScale: 2.2,
@@ -348,9 +393,10 @@ export function buildTrackSceneObjects(
       alpha: 0.96,
       fog: true,
       isSoftwareGl,
+      renderMode: waterRenderMode,
     });
-    oceanWater.position.y = 0.012;
-    group.add(oceanWater);
+    oceanWater.group.position.y = 0.012;
+    group.add(oceanWater.group);
   }
 
   // 2. Track Embankment / Runoff Shoulder
@@ -502,13 +548,24 @@ export function buildTrackSceneObjects(
   disposables.push(...perimeter.disposables);
 
   const updateWater = oceanWater
-    ? (dt: number, sunDir?: THREE.Vector3, sunColor?: number | THREE.Color) => {
+    ? (
+        dt: number,
+        sunDir?: THREE.Vector3,
+        sunColor?: number | THREE.Color,
+        fogColor?: number | THREE.Color,
+        fogDensity?: number,
+        skyColor?: number | THREE.Color,
+      ) => {
         if (!oceanWater) return;
-        updateReflectiveWater(oceanWater, {
+        oceanWater.update({
           dt,
           waveSpeed: 0.75,
           sunDirection: sunDir,
           sunColor,
+          fogColor,
+          fogDensity,
+          skyHorizonColor: skyColor,
+          skyZenithColor: skyColor,
         });
       }
     : undefined;
@@ -527,7 +584,7 @@ export function buildTrackSceneObjects(
     updateWater,
     dispose: () => {
       if (oceanWater) {
-        disposeReflectiveWater(oceanWater);
+        oceanWater.dispose();
         oceanWater = null;
       }
       disposables.forEach((d) => d.dispose());

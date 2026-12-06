@@ -56,8 +56,8 @@ export function isBackgroundStreamingPaused(): boolean {
 }
 
 export function reportBackgroundFrameMs(frameMs: number): void {
-  if (frameMs > 28) {
-    backgroundThrottleUntil = performance.now() + 1400;
+  if (frameMs > 11) {
+    backgroundThrottleUntil = performance.now() + 1800;
   }
 }
 

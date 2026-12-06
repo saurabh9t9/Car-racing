@@ -206,3 +206,244 @@ export function resolveWaterAppearance(
     rippleSize,
   };
 }
+
+export interface LandmarkSpot {
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  clearance: number;
+}
+
+export interface SeaVesselSpot {
+  x: number;
+  z: number;
+  yaw: number;
+  scale: number;
+  phase: number;
+}
+
+export interface TrackInfraSample extends TrackWaterSample {
+  t: number;
+  tx: number;
+  tz: number;
+  nx: number;
+  nz: number;
+}
+
+export interface TrackInfraPlacement {
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  side: -1 | 1;
+}
+
+export interface RacingInfraPlacements {
+  tireStacks: TrackInfraPlacement[];
+  marshalPosts: TrackInfraPlacement[];
+}
+
+export function findSafeOffTrackLandmarkSpots(opts: {
+  samples: readonly TrackWaterSample[];
+  roadWidth: number;
+  elevScale: number;
+  waterPockets?: readonly SafeWaterPocket[];
+  placedProps?: readonly PublishedPlacedProp[];
+  seaInnerRadius?: number;
+  count?: number;
+  landmarkRadius?: number;
+}): LandmarkSpot[] {
+  const {
+    samples,
+    roadWidth,
+    elevScale,
+    waterPockets = [],
+    placedProps = [],
+    seaInnerRadius = Number.POSITIVE_INFINITY,
+    count = 3,
+    landmarkRadius = 11,
+  } = opts;
+
+  if (samples.length === 0 || count <= 0) return [];
+
+  const halfW = roadWidth * 0.5;
+  const skirtSpread = elevScale > 0.05 ? getEmbankmentSkirtSpread(elevScale) : 0;
+  const minTrackDist = halfW + 17.5 + skirtSpread + landmarkRadius;
+  const maxLandR = Number.isFinite(seaInnerRadius) ? Math.max(48, seaInnerRadius - landmarkRadius - 6) : 250;
+
+  const candidates: LandmarkSpot[] = [];
+
+  for (let i = 1; i <= 240; i++) {
+    const angle = (i * 2.39996) % (Math.PI * 2);
+    const radial = 36 + ((i * 21.7) % Math.max(24, maxLandR - 36));
+    const cx = Math.cos(angle) * radial;
+    const cz = Math.sin(angle) * radial;
+
+    if (Number.isFinite(seaInnerRadius) && Math.hypot(cx, cz) > maxLandR) continue;
+
+    let minDist = Infinity;
+    let nearest = samples[0];
+    for (let k = 0; k < samples.length; k += 2) {
+      const s = samples[k];
+      const d = Math.hypot(cx - s.x, cz - s.z);
+      if (d < minDist) {
+        minDist = d;
+        nearest = s;
+      }
+    }
+    if (minDist < minTrackDist) continue;
+
+    // Avoid paddock straight zone near index 0 / end
+    const nearStart = samples[0];
+    if (Math.hypot(cx - nearStart.x, cz - nearStart.z) < 42) continue;
+
+    if (waterPockets.some((wp) => Math.hypot(cx - wp.x, cz - wp.z) < wp.radius + landmarkRadius + 5)) {
+      continue;
+    }
+
+    if (placedProps.some((cp) => Math.hypot(cx - cp.position[0], cz - cp.position[2]) < landmarkRadius + 14)) {
+      continue;
+    }
+
+    candidates.push({
+      x: cx,
+      y: 0,
+      z: cz,
+      yaw: Math.atan2(nearest.x - cx, nearest.z - cz),
+      clearance: minDist,
+    });
+  }
+
+  // Prefer visible medium-distance spots (not right on top of walls, not hidden far away)
+  candidates.sort((a, b) => a.clearance - b.clearance);
+
+  const accepted: LandmarkSpot[] = [];
+  for (const c of candidates) {
+    if (accepted.length >= count) break;
+    if (accepted.some((prev) => Math.hypot(c.x - prev.x, c.z - prev.z) < landmarkRadius * 3.5)) {
+      continue;
+    }
+    accepted.push(c);
+  }
+  return accepted;
+}
+
+export function findSafeCoastalSeaSpots(opts: {
+  seaInnerRadius: number;
+  count?: number;
+  minRadiusPadding?: number;
+  maxOuterBand?: number;
+}): SeaVesselSpot[] {
+  const {
+    seaInnerRadius,
+    count = 6,
+    minRadiusPadding = 22,
+    maxOuterBand = 125,
+  } = opts;
+
+  if (!Number.isFinite(seaInnerRadius) || count <= 0) return [];
+
+  const spots: SeaVesselSpot[] = [];
+  for (let i = 0; i < count; i++) {
+    const angle = (i / count) * Math.PI * 2 + 0.28 + (i % 2) * 0.19;
+    const radius = seaInnerRadius + minRadiusPadding + ((i * 29) % Math.max(20, maxOuterBand));
+    spots.push({
+      x: Math.cos(angle) * radius,
+      z: Math.sin(angle) * radius,
+      yaw: angle + Math.PI * 0.5 + ((i % 3) - 1) * 0.25,
+      scale: 0.9 + (i % 3) * 0.22,
+      phase: i * 1.37,
+    });
+  }
+  return spots;
+}
+
+export function computeRacingInfraPlacements(opts: {
+  samples: readonly TrackInfraSample[];
+  roadWidth: number;
+  elevScale: number;
+  maxTireStacks?: number;
+  maxMarshalPosts?: number;
+}): RacingInfraPlacements {
+  const {
+    samples,
+    roadWidth,
+    elevScale,
+    maxTireStacks = 10,
+    maxMarshalPosts = 8,
+  } = opts;
+
+  const tireStacks: TrackInfraPlacement[] = [];
+  const marshalPosts: TrackInfraPlacement[] = [];
+  const n = samples.length;
+  if (n < 24) return { tireStacks, marshalPosts };
+
+  const halfW = roadWidth * 0.5;
+  const skirtSpread = elevScale > 0.05 ? getEmbankmentSkirtSpread(elevScale) : 0;
+  // Place safely behind concrete guardrail wall (barrier wall is at halfW + 4.35)
+  const tireLateral = halfW + 5.6;
+  const marshalLateral = halfW + 8.8 + Math.min(4.5, skirtSpread * 0.35);
+
+  const isTrackCleared = (px: number, pz: number, minRequired: number): boolean => {
+    for (let k = 0; k < n; k += 2) {
+      const s = samples[k];
+      if (Math.hypot(px - s.x, pz - s.z) < minRequired) return false;
+    }
+    return true;
+  };
+
+  // Detect sharp corners for outer apex tire cushions
+  for (let i = 0; i < n && tireStacks.length < maxTireStacks; i += 6) {
+    const prev = samples[(i - 4 + n) % n];
+    const curr = samples[i];
+    const next = samples[(i + 4) % n];
+
+    // Skip paddock straight zone
+    if (curr.t < 0.095 || curr.t > 0.905) continue;
+
+    const cross = prev.tx * next.tz - prev.tz * next.tx;
+    const turnStrength = Math.abs(cross);
+    if (turnStrength < 0.22) continue;
+
+    // Outside of bend
+    const outsideSign: -1 | 1 = cross >= 0 ? -1 : 1;
+    const px = curr.x + curr.nx * outsideSign * tireLateral;
+    const pz = curr.z + curr.nz * outsideSign * tireLateral;
+
+    if (!isTrackCleared(px, pz, halfW + 5.0)) continue;
+    if (tireStacks.some((t) => Math.hypot(px - t.x, pz - t.z) < 26)) continue;
+
+    const yaw = Math.atan2(curr.tx, curr.tz);
+    tireStacks.push({
+      x: px,
+      y: curr.y ?? 0,
+      z: pz,
+      yaw,
+      side: outsideSign,
+    });
+  }
+
+  // Place corner marshal flag posts evenly around circuit on alternating sides
+  const step = Math.max(10, Math.floor(n / (maxMarshalPosts + 2)));
+  for (let i = Math.floor(n * 0.12); i < Math.floor(n * 0.89) && marshalPosts.length < maxMarshalPosts; i += step) {
+    const s = samples[i % n];
+    const side: -1 | 1 = marshalPosts.length % 2 === 0 ? 1 : -1;
+    const px = s.x + s.nx * side * marshalLateral;
+    const pz = s.z + s.nz * side * marshalLateral;
+
+    if (!isTrackCleared(px, pz, halfW + 7.2)) continue;
+    if (tireStacks.some((t) => Math.hypot(px - t.x, pz - t.z) < 9.5)) continue;
+
+    const inwardRot = side > 0 ? Math.PI * 0.5 : -Math.PI * 0.5;
+    marshalPosts.push({
+      x: px,
+      y: s.y ?? 0,
+      z: pz,
+      yaw: Math.atan2(s.tx, s.tz) + inwardRot,
+      side,
+    });
+  }
+
+  return { tireStacks, marshalPosts };
+}

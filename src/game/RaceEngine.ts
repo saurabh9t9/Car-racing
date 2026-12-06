@@ -37,6 +37,7 @@ import {
   computeEffectivePixelRatio,
   GRAPHICS_PROFILES,
   loadGraphicsQuality,
+  resolveWaterRenderMode,
   saveGraphicsQuality,
   stepAdaptiveQualityState,
   type AdaptiveQualityState,
@@ -126,6 +127,8 @@ export class RaceEngine {
   };
   private adaptiveFrameCount = 0;
   private adaptiveWindowStart = performance.now();
+  private detectedRefreshHz = 60;
+  private highRefreshStreak = 0;
   private contextLost = false;
 
   private mode: EngineMode = 'title';
@@ -307,7 +310,7 @@ export class RaceEngine {
     this.keyLight.shadow.mapSize.height = 1024;
     this.keyLight.shadow.bias = -0.0005;
     this.keyLight.shadow.normalBias = 0.02;
-    const d = 42;
+    const d = 34;
     this.keyLight.shadow.camera.left = -d;
     this.keyLight.shadow.camera.right = d;
     this.keyLight.shadow.camera.top = d;
@@ -700,11 +703,16 @@ for (let y = 4; y < 320; y += step) {
     }
 
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    const initialWaterMode = resolveWaterRenderMode(
+      this.getResolvedGraphicsProfile(),
+      this.isSoftwareGl,
+    );
     this.builtTrack = buildTrackScene(
       this.compiledTrack,
       maxAniso,
       this.currentWeather,
       this.isSoftwareGl,
+      initialWaterMode,
     );
     this.scene.add(this.builtTrack.group);
     this.weatherController.attachTrack(this.builtTrack.weatherBindings);
@@ -731,7 +739,7 @@ for (let y = 4; y < 320; y += step) {
     const isSakura = this.currentTrackDef.theme === 'sakura';
     this.applyGraphicsProfile(isSakura);
     this.weatherController.setWeather(this.currentTrackDef.theme, this.currentWeather, true);
-    const d = 48;
+    const d = 34;
     this.keyLight.shadow.camera.left = -d;
     this.keyLight.shadow.camera.right = d;
     this.keyLight.shadow.camera.top = d;
@@ -930,6 +938,9 @@ for (let y = 4; y < 320; y += step) {
       this.keyLight.shadow.mapSize.set(shadowSize, shadowSize);
     }
     this.builtTrack?.setLowDetailMode(profile.sceneryDistance <= 100);
+    this.builtTrack?.setWaterRenderMode(
+      resolveWaterRenderMode(profile, this.isSoftwareGl),
+    );
     const w = this.container.clientWidth || window.innerWidth || 1280;
     const h = this.container.clientHeight || window.innerHeight || 720;
     this.weatherController.setGraphicsProfile(profile, w, h);
@@ -963,7 +974,13 @@ for (let y = 4; y < 320; y += step) {
       return;
     }
 
-    const res = stepAdaptiveQualityState(this.adaptiveState, fps, now, this.maxAutoLevel);
+    const res = stepAdaptiveQualityState(
+      this.adaptiveState,
+      fps,
+      now,
+      this.maxAutoLevel,
+      this.detectedRefreshHz,
+    );
     this.adaptiveState = res.state;
     if (res.changed) {
       this.applyGraphicsProfile(this.mode !== 'garage' && this.currentTrackDef.theme === 'sakura');
@@ -1460,7 +1477,7 @@ for (let y = 4; y < 320; y += step) {
     }
 
     const now = performance.now();
-    if (now - this.lastHudEmitAt >= 85 || this.raceStatus !== prevStatus) {
+    if (now - this.lastHudEmitAt >= 100 || this.raceStatus !== prevStatus) {
       this.lastHudEmitAt = now;
       this.emitHud(snapshot.countdownSec);
     }
@@ -1841,6 +1858,16 @@ for (let y = 4; y < 320; y += step) {
     const now = frameStart;
     const rawDt = (now - this.lastTime) / 1000;
     this.lastTime = now;
+    if (!this.isSoftwareGl && this.detectedRefreshHz < 120) {
+      if (rawDt > 0.002 && rawDt < 0.011) {
+        this.highRefreshStreak++;
+        if (this.highRefreshStreak >= 12) {
+          this.detectedRefreshHz = 120;
+        }
+      } else if (rawDt > 0.0135) {
+        this.highRefreshStreak = 0;
+      }
+    }
     const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
 
     this.dashBufferTimer = Math.max(0, this.dashBufferTimer - dt);
@@ -2117,7 +2144,7 @@ for (let y = 4; y < 320; y += step) {
       );
     }
 
-    if (!this.isOnline && now - this.lastHudEmitAt >= 85) {
+    if (!this.isOnline && now - this.lastHudEmitAt >= 100) {
       this.lastHudEmitAt = now;
       this.emitHud(Math.ceil(Math.max(0, this.countdownMs) / 1000));
     }

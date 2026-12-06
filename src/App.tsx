@@ -1,9 +1,11 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { LoadingScreen } from './components/LoadingScreen';
+import { NotFoundPage } from './components/NotFoundPage';
 import type { VirtualControlKey } from './components/RaceHud';
 import type { TitleSettingsSectionId } from './components/SettingsModal';
 import { TitleOverlay } from './components/TitleOverlay';
 import { useAuth } from './context/AuthContext';
+import { isNotFoundAppPath } from './shared/routes';
 
 const LoginView = lazy(() =>
   import('./components/auth/LoginView').then((m) => ({ default: m.LoginView })),
@@ -157,6 +159,13 @@ export default function App() {
   const [titleSettingsSection, setTitleSettingsSection] = useState<TitleSettingsSectionId>('profile');
   const [editingStudioTrack, setEditingStudioTrack] = useState<TrackDefinition | null>(null);
   const [webglContextLost, setWebglContextLost] = useState<boolean>(false);
+  const [notFoundPath, setNotFoundPath] = useState<string | null>(() =>
+    typeof window !== 'undefined' && isNotFoundAppPath(window.location.pathname)
+      ? window.location.pathname
+      : null,
+  );
+  const [notFoundReason, setNotFoundReason] = useState<string | null>(null);
+  const [tracksLoaded, setTracksLoaded] = useState<boolean>(false);
 
   // Multiplayer WebSocket state
   const [wsConnected, setWsConnected] = useState(false);
@@ -193,22 +202,37 @@ export default function App() {
 
   const selectedTrack = tracks.find((t) => t.id === selectedTrackId) ?? tracks[0];
 
+  const notFoundRoute = Boolean(notFoundPath || notFoundReason);
+
+  // Sync 404 route state with browser history back/forward
+  useEffect(() => {
+    const syncRoute = () => {
+      setNotFoundPath(
+        isNotFoundAppPath(window.location.pathname) ? window.location.pathname : null,
+      );
+      setNotFoundReason(null);
+    };
+    window.addEventListener('popstate', syncRoute);
+    return () => window.removeEventListener('popstate', syncRoute);
+  }, []);
+
   // Mirror game state & active weather to document.body.dataset
   useEffect(() => {
-    if (screen === 'loading') document.body.dataset.state = 'loading';
+    if (notFoundRoute) document.body.dataset.state = 'notfound';
+    else if (screen === 'loading') document.body.dataset.state = 'loading';
     else if (screen === 'playing') document.body.dataset.state = 'playing';
     else if (screen === 'paused') document.body.dataset.state = 'paused';
     else if (screen === 'gameover') document.body.dataset.state = 'gameover';
     else document.body.dataset.state = 'title';
-  }, [screen]);
+  }, [screen, notFoundRoute]);
 
   useEffect(() => {
     document.body.dataset.weather = weather;
   }, [weather]);
 
   useEffect(() => {
-    engineRef.current?.setSuspended(screen === 'studio');
-  }, [screen]);
+    engineRef.current?.setSuspended(screen === 'studio' || notFoundRoute);
+  }, [screen, notFoundRoute]);
 
   // Play main background music from initial load until a match starts
   useEffect(() => {
@@ -216,15 +240,16 @@ export default function App() {
       typeof window !== 'undefined' &&
       new URLSearchParams(window.location.search).get('autostart') === '1';
     const isPreMatch =
-      screen === 'loading' ||
-      screen === 'title' ||
-      screen === 'map' ||
-      screen === 'garage' ||
-      screen === 'studio' ||
-      screen === 'lobby';
+      !notFoundRoute &&
+      (screen === 'loading' ||
+        screen === 'title' ||
+        screen === 'map' ||
+        screen === 'garage' ||
+        screen === 'studio' ||
+        screen === 'lobby');
     const shouldPlayMenuMusic = isPreMatch && !(screen === 'loading' && autostartParam);
     soundEngine.setMenuMusicActive(shouldPlayMenuMusic);
-  }, [screen]);
+  }, [screen, notFoundRoute]);
 
   // Persist car & callsign
   useEffect(() => {
@@ -270,6 +295,7 @@ export default function App() {
       } catch {
         // fallback to starter tracks
       } finally {
+        setTracksLoaded(true);
         tracksFetchInFlightRef.current = null;
       }
     })();
@@ -298,12 +324,41 @@ export default function App() {
 
   // Automatically open Sign In / Sign Up right after startup resources finish downloading
   useEffect(() => {
-    if (!resourcesReady || authLoading || hasAutoOpenedAuthRef.current) return;
+    if (notFoundRoute || !resourcesReady || authLoading || hasAutoOpenedAuthRef.current) return;
     hasAutoOpenedAuthRef.current = true;
     if (!isAuthenticated && !activeAuthViewRef.current) {
       openAuthView('login', undefined, { preserveError: true });
     }
-  }, [resourcesReady, authLoading, isAuthenticated, openAuthView]);
+  }, [notFoundRoute, resourcesReady, authLoading, isAuthenticated, openAuthView]);
+
+  // Resolve optional ?track= or ?map= deep links (triggering 404 if requested map does not exist)
+  const handledDeepLinkRef = useRef(false);
+  useEffect(() => {
+    if (!tracksLoaded || notFoundPath || handledDeepLinkRef.current) return;
+    const params = new URLSearchParams(window.location.search);
+    const reqTrackId = params.get('track')?.trim();
+    const reqMapCode = params.get('map')?.trim().toUpperCase();
+    if (!reqTrackId && !reqMapCode) return;
+
+    handledDeepLinkRef.current = true;
+    const matched = tracks.find(
+      (t) =>
+        (reqTrackId && t.id === reqTrackId) ||
+        (reqMapCode && t.mapCode?.toUpperCase() === reqMapCode),
+    );
+    if (!matched) {
+      setNotFoundReason(
+        reqMapCode
+          ? `Map code "${reqMapCode}" does not exist or has been removed.`
+          : `Circuit "${reqTrackId}" was not found.`,
+      );
+      return;
+    }
+    setSelectedTrackId(matched.id);
+    const nextWeather = getDefaultWeatherForTheme(matched.theme);
+    setWeather(nextWeather);
+    engineRef.current?.loadTrack(matched, nextWeather);
+  }, [tracksLoaded, tracks, notFoundPath]);
 
   // Fetch community tracks on mount
   useEffect(() => {
@@ -481,8 +536,9 @@ export default function App() {
     [],
   );
 
-  // Mount Three.js RaceEngine once inside isolated sibling container
+  // Mount Three.js RaceEngine once inside isolated sibling container (deferred while on a 404 route)
   useEffect(() => {
+    if (notFoundRoute) return;
     const mount = canvasMountRef.current;
     if (!mount) return;
 
@@ -554,7 +610,7 @@ export default function App() {
       engine.dispose();
       engineRef.current = null;
     };
-  }, [fetchTracks, sendWs]);
+  }, [fetchTracks, sendWs, notFoundRoute]);
 
   // Global keyboard shortcuts (Title Enter/Space start, Esc/P Pause, M Mute)
   useEffect(() => {
@@ -699,6 +755,37 @@ export default function App() {
     engineRef.current?.loadTrack(selectedTrack, weather);
     engineRef.current?.enterTitleMode(car);
   };
+
+  const handleReturnHomeFrom404 = useCallback(() => {
+    if (window.location.pathname !== '/' || window.location.search) {
+      window.history.pushState({}, '', '/');
+    }
+    setNotFoundPath(null);
+    setNotFoundReason(null);
+  }, []);
+
+  const handleGoBackFrom404 = useCallback(() => {
+    const hasInAppReferrer =
+      typeof document !== 'undefined' &&
+      Boolean(document.referrer) &&
+      document.referrer.startsWith(window.location.origin);
+    if (hasInAppReferrer && window.history.length > 1) {
+      window.history.back();
+    } else {
+      handleReturnHomeFrom404();
+    }
+  }, [handleReturnHomeFrom404]);
+
+  if (notFoundRoute) {
+    return (
+      <NotFoundPage
+        attemptedPath={notFoundPath ?? (window.location.pathname + window.location.search)}
+        reason={notFoundReason ?? undefined}
+        onReturnHome={handleReturnHomeFrom404}
+        onGoBack={handleGoBackFrom404}
+      />
+    );
+  }
 
   return (
     <div className="relative w-screen h-screen overflow-hidden bg-[#11151c]">

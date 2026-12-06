@@ -1,6 +1,6 @@
 import * as THREE from 'three';
-import type { Water } from 'three/examples/jsm/objects/Water.js';
 import { getEmbankmentSkirtSpread } from '../shared/propColliders';
+import type { WaterRenderMode } from '../shared/graphicsQuality';
 import {
   DEFAULT_SAKURA_FOOTPRINTS,
   generateSakuraSceneryPlacements,
@@ -21,6 +21,7 @@ import {
   type EnvironmentLightingProfile,
 } from '../shared/weather';
 import { glbFactory } from '../trackBuilder/engine/glbFactory';
+import { buildBiomeLandmarksAndInfra } from './biomeLandmarks';
 import { getCachedCustomEnv } from './customModels';
 import {
   cloneEnvAssetGroup,
@@ -30,7 +31,7 @@ import {
   getEnvAsset,
   type EnvModelId,
 } from './envAssets';
-import { createReflectiveWater, disposeReflectiveWater } from './waterUtils';
+import { createManagedWater, type ManagedWaterSurface } from './waterUtils';
 import type { RoadWeatherUniforms, TrackWeatherBindings } from './WeatherController';
 
 export type { EnvironmentLightingProfile as ThemePalette };
@@ -580,7 +581,7 @@ function addInstancedGlbProps(
       inst.userData.sharedEnvGeo = true;
       inst.userData.sharedEnvMat = true;
       inst.castShadow = castShadows;
-      inst.receiveShadow = castShadows;
+      inst.receiveShadow = true;
 
       for (let i = 0; i < bucket.placements.length; i++) {
         const pl = bucket.placements[i];
@@ -607,14 +608,17 @@ export interface BuiltTrackScene {
   weatherBindings: TrackWeatherBindings;
   updateLod: (x: number, z: number, maxDistance: number) => void;
   setLowDetailMode: (lowDetail: boolean) => void;
+  setWaterRenderMode: (mode: WaterRenderMode) => void;
   dispose: () => void;
 }
 
 function attachWetPuddleRoadShader(
   roadMat: THREE.MeshStandardMaterial,
   uniforms: RoadWeatherUniforms,
+  roadURepeat: number,
 ): void {
-  roadMat.customProgramCacheKey = () => 'turbo-drifter-wet-road-v1';
+  const safeURepeat = Math.max(1, roadURepeat);
+  roadMat.customProgramCacheKey = () => `turbo-drifter-wet-road-v2-${safeURepeat}`;
   roadMat.onBeforeCompile = (shader) => {
     shader.uniforms.uWetness = uniforms.uWetness;
     shader.uniforms.uPuddleStrength = uniforms.uPuddleStrength;
@@ -625,11 +629,13 @@ function attachWetPuddleRoadShader(
       .replace(
         '#include <common>',
         `#include <common>
-varying vec3 vRoadWorldPos;`,
+varying vec3 vRoadWorldPos;
+varying float vRoadAcross;`,
       )
       .replace(
         '#include <project_vertex>',
         `vRoadWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+vRoadAcross = uv.x / ${safeURepeat.toFixed(1)};
 #include <project_vertex>`,
       );
 
@@ -642,6 +648,7 @@ uniform float uPuddleStrength;
 uniform float uTime;
 uniform float uSnowCover;
 varying vec3 vRoadWorldPos;
+varying float vRoadAcross;
 
 float roadHash(vec2 p) {
   p = fract(p * vec2(127.1, 311.7));
@@ -668,6 +675,10 @@ float computeRoadPuddleMask(vec2 wp) {
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
+float grooveL = exp(-pow((vRoadAcross - 0.30) * 10.0, 2.0));
+float grooveR = exp(-pow((vRoadAcross - 0.70) * 10.0, 2.0));
+float tireRubber = clamp(grooveL + grooveR, 0.0, 1.0) * (1.0 - uSnowCover * 0.85);
+diffuseColor.rgb *= mix(1.0, 0.86, tireRubber);
 float rwMask = computeRoadPuddleMask(vRoadWorldPos.xz);
 float wetDarken = mix(1.0, 0.66, clamp(uWetness * 0.72 + rwMask * 0.36, 0.0, 1.0));
 diffuseColor.rgb *= wetDarken;
@@ -700,6 +711,7 @@ export function buildTrackScene(
   maxAnisotropy: number,
   weather: WeatherPreset = getDefaultWeatherForTheme(track.def.theme),
   isSoftwareGl = false,
+  waterRenderMode: WaterRenderMode = isSoftwareGl ? 'lightweight-flow' : 'planar-reflective',
 ): BuiltTrackScene {
   const group = new THREE.Group();
   let disposed = false;
@@ -714,7 +726,7 @@ export function buildTrackScene(
   const lampBulbMats: THREE.MeshStandardMaterial[] = [];
   const cityWindowMats: THREE.MeshStandardMaterial[] = [];
   const lightPostPositions: Array<{ x: number; y: number; z: number; rotY: number }> = [];
-  const waters: Water[] = [];
+  const waters: ManagedWaterSurface[] = [];
   const oceanMat: THREE.MeshStandardMaterial | null = null;
   let boostMat: THREE.MeshStandardMaterial | null = null;
 
@@ -765,22 +777,27 @@ export function buildTrackScene(
 
   if (Number.isFinite(ringWaterInnerRadius)) {
     const seaGeo = new THREE.RingGeometry(ringWaterInnerRadius, 760, 48);
-    const seaWater = createReflectiveWater(seaGeo, {
+    const seaWater = createManagedWater(seaGeo, {
       sunDirection: waterSunDir,
       sunColor: palette.sunColor,
       waterColor: waterAppearance.waterColorHex,
+      skyHorizonColor: palette.skyColor,
+      skyZenithColor: palette.skyZenithColor,
+      fogColor: palette.fogColor,
+      fogDensity: palette.fogDensity,
       distortionScale: waterAppearance.distortionScale,
       rippleSize: waterAppearance.rippleSize,
       alpha: 1.0,
       fog: true,
       isSoftwareGl,
+      renderMode: waterRenderMode,
     });
-    seaWater.position.y = 0.016;
-    group.add(seaWater);
+    seaWater.group.position.y = 0.016;
+    group.add(seaWater.group);
     waters.push(seaWater);
   } else if (waterPockets.length > 0) {
     const rimMat = new THREE.MeshStandardMaterial({
-      color: track.def.theme === 'sakura' ? 0x4d4347 : 0x4b554e,
+      color: track.def.theme === 'sakura' ? 0x6e686b : 0x5c665f,
       roughness: 0.94,
       metalness: 0.02,
     });
@@ -793,23 +810,28 @@ export function buildTrackScene(
       group.add(rimMesh);
 
       const pondGeo = new THREE.CircleGeometry(pocket.radius, 36);
-      const pondWater = createReflectiveWater(pondGeo, {
+      const pondWater = createManagedWater(pondGeo, {
         sunDirection: waterSunDir,
         sunColor: palette.sunColor,
         waterColor: waterAppearance.waterColorHex,
+        skyHorizonColor: palette.skyColor,
+        skyZenithColor: palette.skyZenithColor,
+        fogColor: palette.fogColor,
+        fogDensity: palette.fogDensity,
         distortionScale: waterAppearance.distortionScale,
         rippleSize: waterAppearance.rippleSize,
         alpha: 0.95,
         fog: true,
         isSoftwareGl,
+        renderMode: waterRenderMode,
       });
-      pondWater.position.set(pocket.x, 0.025, pocket.z);
-      group.add(pondWater);
+      pondWater.group.position.set(pocket.x, 0.025, pocket.z);
+      group.add(pondWater.group);
       waters.push(pondWater);
     }
   }
 
-  // 2. Main Asphalt Road Ribbon with real motorsport tarmac texture + micro-relief bump + dynamic wet/puddle shader
+  // 2. Main Asphalt Road Ribbon with real motorsport tarmac texture + micro-relief bump + dynamic wet/puddle/racing-line shader
   const roadWeatherUniforms: RoadWeatherUniforms = {
     uWetness: { value: palette.roadWetness },
     uPuddleStrength: { value: palette.puddleIntensity },
@@ -817,7 +839,8 @@ export function buildTrackScene(
     uSnowCover: { value: palette.snowCover },
   };
   const asphaltBump = createAsphaltMicroBumpTexture(maxAnisotropy);
-  const roadGeo = buildRibbonGeometry(track, -halfW, halfW, 0.025, 0.14, Math.max(2, Math.round(track.def.roadWidth / 7)));
+  const roadURepeat = Math.max(2, Math.round(track.def.roadWidth / 7));
+  const roadGeo = buildRibbonGeometry(track, -halfW, halfW, 0.025, 0.14, roadURepeat);
   const roadMat = new THREE.MeshStandardMaterial({
     color: palette.roadColor,
     map: asphaltTex,
@@ -827,7 +850,7 @@ export function buildTrackScene(
     metalness: palette.roadMetalness,
     envMapIntensity: palette.roadEnvIntensity,
   });
-  attachWetPuddleRoadShader(roadMat, roadWeatherUniforms);
+  attachWetPuddleRoadShader(roadMat, roadWeatherUniforms, roadURepeat);
   roadMat.userData.sharedEnvTex = true;
   const roadMesh = new THREE.Mesh(roadGeo, roadMat);
   roadMesh.receiveShadow = true;
@@ -1036,7 +1059,7 @@ export function buildTrackScene(
     });
   };
 
-  // Covered Grandstands + Race Control Pit Office + Pit Garages + Team Tents around Start Straight
+  // Covered Grandstands + Race Control Pit Office + Pit Garages + Team Tents + Paddock Plaza Props around Start Straight
   const paddockLateral = halfW + 14.5;
   queueTracksideProp('grandstand_covered', 0.975, paddockLateral, true, 1.25);
   queueTracksideProp('grandstand_covered', 0.028, paddockLateral, true, 1.25);
@@ -1047,6 +1070,23 @@ export function buildTrackScene(
   queueTracksideProp('tent', 0.07, -paddockLateral, true, 1.15);
   queueTracksideProp('flag_checkers', 0.012, halfW + 6.4, true, 1.0);
 
+  // Paddock Planters, Manicured Hedges, Cafe Sets & Snack Carts in fan apron (safely behind barriers)
+  for (const pt of [0.958, 0.992, 0.014, 0.044]) {
+    queueTracksideProp('campus_planter_box', pt, paddockLateral - 5.4, true, 1.0);
+  }
+  for (const ht of [0.968, 0.984, 0.02, 0.036]) {
+    queueTracksideProp('shrub_manicured_hedge', ht, paddockLateral - 5.8, false, 1.1);
+  }
+  queueTracksideProp('campus_snack_cart', 0.954, paddockLateral + 6.2, true, 1.05);
+  queueTracksideProp('campus_cafe_set', 0.995, paddockLateral + 6.4, true, 1.05);
+  queueTracksideProp('campus_market_umbrella', 0.008, paddockLateral + 6.6, true, 1.05);
+  queueTracksideProp('campus_cafe_set', 0.048, paddockLateral + 6.2, true, 1.05);
+  queueTracksideProp('courtyard_landscape_berm', 0.93, -paddockLateral - 9.0, true, 0.95);
+  queueTracksideProp('courtyard_landscape_berm', 0.075, paddockLateral + 9.5, true, 0.95);
+  // Off-track paddock exhibition stunt ramps aligned cleanly outside pit lane
+  queueTracksideProp('campus_jump_ramp', 0.024, -paddockLateral - 12.5, false, 1.05);
+  queueTracksideProp('campus_landing_ramp', 0.046, -paddockLateral - 12.5, false, 1.05, Math.PI);
+
   // Trackside Billboards, Banner Towers & Floodlight Posts along the circuit
   const circuitMarkers = [0.14, 0.28, 0.42, 0.56, 0.70, 0.84];
   circuitMarkers.forEach((mt, idx) => {
@@ -1054,8 +1094,21 @@ export function buildTrackScene(
     queueTracksideProp(idx % 3 === 0 ? 'banner_tower' : 'billboard', mt, side * (halfW + 8.6), true, 1.0);
   });
 
+  const SHADOW_CASTING_TRACKSIDE = new Set<EnvModelId>([
+    'grandstand_covered',
+    'pits_garage',
+    'pits_office',
+    'tent',
+    'banner_tower',
+  ]);
   for (const [modelId, list] of tracksideBatches.entries()) {
-    addInstancedGlbProps(group, modelId, list, true, sceneryLodChunks);
+    addInstancedGlbProps(
+      group,
+      modelId,
+      list,
+      SHADOW_CASTING_TRACKSIDE.has(modelId),
+      sceneryLodChunks,
+    );
   }
 
   // Stadium Light Posts via InstancedMesh along the track (26 evenly spaced posts ready for smooth weather switches)
@@ -1084,7 +1137,7 @@ export function buildTrackScene(
       rotY: yaw,
     });
   }
-  addInstancedGlbProps(group, 'light_post', lightPostPlacements, true, sceneryLodChunks);
+  addInstancedGlbProps(group, 'light_post', lightPostPlacements, false, sceneryLodChunks);
 
   // Collect shared bulb & skyscraper window materials for WeatherController dynamic illumination
   const lightAsset = getEnvAsset('light_post');
@@ -1095,7 +1148,17 @@ export function buildTrackScene(
       }
     }
   }
-  for (const cityId of ['skyscraper_a', 'skyscraper_b', 'skyscraper_c', 'building_a'] as const) {
+  for (const cityId of [
+    'skyscraper_a',
+    'skyscraper_b',
+    'skyscraper_c',
+    'building_a',
+    'campus_office_pavilion',
+    'campus_office_pavilion_v6',
+    'bay_view_canopy_pavilion',
+    'gradient_canopy_building',
+    'shoreline_amphitheatre',
+  ] as const) {
     const cityAsset = getEnvAsset(cityId);
     if (!cityAsset) continue;
     for (const part of cityAsset.parts) {
@@ -1165,6 +1228,18 @@ export function buildTrackScene(
     seed: number;
   }> = [];
 
+  const placeWithFallback = (
+    primaryId: EnvModelId,
+    fallbackId: EnvModelId,
+    list: SceneryPlacement[],
+    castShadows = false,
+  ) => {
+    if (list.length === 0) return;
+    if (!addInstancedGlbProps(group, primaryId, list, castShadows, sceneryLodChunks)) {
+      addInstancedGlbProps(group, fallbackId, list, castShadows, sceneryLodChunks);
+    }
+  };
+
   const isSakura = track.def.theme === 'sakura';
 
   if (isSakura) {
@@ -1206,6 +1281,35 @@ export function buildTrackScene(
             : 'env_stylized_rocks';
         addInstancedGlbProps(group, fallbackId, list, false, sceneryLodChunks);
       }
+    }
+
+    if (waterPockets.length > 0) {
+      const pondBouldersA: SceneryPlacement[] = [];
+      const pondBouldersB: SceneryPlacement[] = [];
+      const pondGrass: SceneryPlacement[] = [];
+      waterPockets.forEach((wp, wpIdx) => {
+        for (let j = 0; j < 6; j++) {
+          const a = (j / 6) * Math.PI * 2 + wpIdx * 0.4;
+          const r = wp.radius + 3.2 + (j % 2) * 1.4;
+          const px = wp.x + Math.cos(a) * r;
+          const pz = wp.z + Math.sin(a) * r;
+          (j % 2 === 0 ? pondBouldersA : pondBouldersB).push({
+            x: px,
+            z: pz,
+            scale: 1.15 + (j % 3) * 0.15,
+            rotY: a * 1.3,
+          });
+          pondGrass.push({
+            x: wp.x + Math.cos(a + 0.25) * (r + 1.1),
+            z: wp.z + Math.sin(a + 0.25) * (r + 1.1),
+            scale: 1.05,
+            rotY: a,
+          });
+        }
+      });
+      placeWithFallback('sierra_granite_boulder_a', 'env_stylized_rocks', pondBouldersA);
+      placeWithFallback('sierra_granite_boulder_b', 'env_stylized_rocks', pondBouldersB);
+      placeWithFallback('ornamental_grass_plume', 'env_stylized_rocks', pondGrass);
     }
   } else {
     // General scenery placement pattern (keeps track corridor, placed props, and water bodies clear)
@@ -1268,97 +1372,124 @@ export function buildTrackScene(
     }
   }
 
-  const placeWithFallback = (
-    primaryId: EnvModelId,
-    fallbackId: EnvModelId,
-    list: SceneryPlacement[],
-    castShadows = false,
-  ) => {
-    if (list.length === 0) return;
-    if (!addInstancedGlbProps(group, primaryId, list, castShadows, sceneryLodChunks)) {
-      addInstancedGlbProps(group, fallbackId, list, castShadows, sceneryLodChunks);
-    }
-  };
-
   if (placements.length > 0) {
     // ---------------------------------------------------------
-    // ALPINE (actively mixes spruce, tall pine, round pine, lowpoly tree, stylized rocks & large rocks)
+    // ALPINE (actively mixes spruce, redwood, coast live oak, tall/round pine, lowpoly tree, ornamental grass & granite boulders)
     // ---------------------------------------------------------
     if (track.def.theme === 'alpine') {
       const spruceTrees: SceneryPlacement[] = [];
+      const redwoods: SceneryPlacement[] = [];
+      const liveOaks: SceneryPlacement[] = [];
       const tallPines: SceneryPlacement[] = [];
       const roundPines: SceneryPlacement[] = [];
       const lowPolyTrees: SceneryPlacement[] = [];
       const stylizedRocks: SceneryPlacement[] = [];
-      const largeRocks: SceneryPlacement[] = [];
+      const graniteA: SceneryPlacement[] = [];
+      const graniteB: SceneryPlacement[] = [];
+      const grassPlumes: SceneryPlacement[] = [];
 
       placements.forEach((pl, idx) => {
-        const mod = idx % 10;
-        if (mod === 0 || mod === 4 || mod === 8) {
+        const mod = idx % 12;
+        if (mod === 0 || mod === 6) {
           spruceTrees.push({ x: pl.x, z: pl.z, scale: pl.scale, rotY: pl.rot });
-        } else if (mod === 1 || mod === 6) {
+        } else if (mod === 1 || mod === 8) {
+          redwoods.push({ x: pl.x, z: pl.z, scale: pl.scale * 0.92, rotY: pl.rot });
+        } else if (mod === 2) {
           tallPines.push({ x: pl.x, z: pl.z, scale: pl.scale * 0.92, rotY: pl.rot });
-        } else if (mod === 2 || mod === 7) {
+        } else if (mod === 4) {
+          liveOaks.push({ x: pl.x, z: pl.z, scale: pl.scale * 0.88, rotY: pl.rot });
+        } else if (mod === 7) {
           roundPines.push({ x: pl.x, z: pl.z, scale: pl.scale * 0.94, rotY: pl.rot });
         } else if (mod === 5) {
           lowPolyTrees.push({ x: pl.x, z: pl.z, scale: pl.scale * 0.92, rotY: pl.rot });
         } else if (mod === 3) {
+          graniteA.push({
+            x: pl.x + Math.cos(pl.rot) * 2.2,
+            z: pl.z + Math.sin(pl.rot) * 2.2,
+            scale: pl.scale * 1.25,
+            rotY: pl.rot * 0.7,
+          });
+          grassPlumes.push({ x: pl.x, z: pl.z, scale: pl.scale * 1.05, rotY: pl.rot });
+        } else if (mod === 9) {
+          graniteB.push({
+            x: pl.x + Math.cos(pl.rot) * 2.1,
+            z: pl.z + Math.sin(pl.rot) * 2.1,
+            scale: pl.scale * 1.25,
+            rotY: pl.rot * 0.9,
+          });
+        } else {
           stylizedRocks.push({
             x: pl.x + Math.cos(pl.rot) * 2.4,
             z: pl.z + Math.sin(pl.rot) * 2.4,
             scale: pl.scale * 1.1,
-            rotY: pl.rot * 0.7,
-          });
-        } else {
-          largeRocks.push({
-            x: pl.x + Math.cos(pl.rot) * 2.4,
-            z: pl.z + Math.sin(pl.rot) * 2.4,
-            scale: pl.scale * 1.15,
             rotY: pl.rot * 0.9,
           });
         }
       });
 
-      placeWithFallback('env_spruce_trees', 'pine_tall_a', spruceTrees, true);
-      placeWithFallback('pine_tall_a', 'env_spruce_trees', tallPines, true);
-      placeWithFallback('pine_round', 'env_lowpoly_tree', roundPines, true);
-      placeWithFallback('env_lowpoly_tree', 'pine_round', lowPolyTrees, true);
-      placeWithFallback('env_stylized_rocks', 'rock_large', stylizedRocks, true);
-      placeWithFallback('rock_large', 'env_stylized_rocks', largeRocks, true);
+      placeWithFallback('env_spruce_trees', 'pine_tall_a', spruceTrees, false);
+      placeWithFallback('tree_coast_redwood', 'pine_tall_a', redwoods, false);
+      placeWithFallback('tree_coast_live_oak', 'pine_round', liveOaks, false);
+      placeWithFallback('pine_tall_a', 'env_spruce_trees', tallPines, false);
+      placeWithFallback('pine_round', 'env_lowpoly_tree', roundPines, false);
+      placeWithFallback('env_lowpoly_tree', 'pine_round', lowPolyTrees, false);
+      placeWithFallback('sierra_granite_boulder_a', 'rock_large', graniteA, false);
+      placeWithFallback('sierra_granite_boulder_b', 'env_stylized_rocks', graniteB, false);
+      placeWithFallback('env_stylized_rocks', 'rock_large', stylizedRocks, false);
+      placeWithFallback('ornamental_grass_plume', 'rock_large', grassPlumes, false);
     }
 
     // ---------------------------------------------------------
-    // SUNSET (actively mixes dry trees, dry grass, tall & short cacti, canyon rocks, and perimeter canyon cliffs)
+    // SUNSET (mixes dry trees, dry grass, ornamental plumes, coastal shrubs, cacti, granite boulders, canyon rocks & cliffs)
     // ---------------------------------------------------------
     else if (track.def.theme === 'sunset') {
       const dryTrees: SceneryPlacement[] = [];
       const dryGrass: SceneryPlacement[] = [];
+      const plumes: SceneryPlacement[] = [];
+      const desertShrubs: SceneryPlacement[] = [];
       const tallCacti: SceneryPlacement[] = [];
       const shortCacti: SceneryPlacement[] = [];
       const canyonRocks: SceneryPlacement[] = [];
+      const graniteA: SceneryPlacement[] = [];
+      const graniteB: SceneryPlacement[] = [];
       const canyonCliffs: SceneryPlacement[] = [];
 
       placements.forEach((pl, idx) => {
-        const mod = idx % 10;
-        if (mod === 0 || mod === 5) {
+        const mod = idx % 12;
+        if (mod === 0 || mod === 6) {
           dryTrees.push({ x: pl.x, z: pl.z, scale: pl.scale * 0.95, rotY: pl.rot });
-        } else if (mod === 1 || mod === 6) {
+        } else if (mod === 1 || mod === 7) {
           tallCacti.push({ x: pl.x, z: pl.z, scale: pl.scale * 0.96, rotY: pl.rot });
-        } else if (mod === 2 || mod === 7) {
+        } else if (mod === 2) {
           shortCacti.push({ x: pl.x, z: pl.z, scale: pl.scale * 0.96, rotY: pl.rot });
-        } else if (mod === 3 || mod === 8) {
-          dryGrass.push({ x: pl.x, z: pl.z, scale: pl.scale * 0.88, rotY: pl.rot });
+        } else if (mod === 3) {
+          dryGrass.push({ x: pl.x, z: pl.z, scale: pl.scale * 0.9, rotY: pl.rot });
+        } else if (mod === 4) {
+          plumes.push({ x: pl.x, z: pl.z, scale: pl.scale * 1.0, rotY: pl.rot });
+        } else if (mod === 8) {
+          desertShrubs.push({ x: pl.x, z: pl.z, scale: pl.scale * 0.95, rotY: pl.rot });
+        } else if (mod === 5) {
+          graniteA.push({ x: pl.x, z: pl.z, scale: pl.scale * 1.25, rotY: pl.rot });
+        } else if (mod === 10) {
+          graniteB.push({ x: pl.x, z: pl.z, scale: pl.scale * 1.2, rotY: pl.rot });
         } else {
           const distFromOrigin = Math.hypot(pl.x, pl.z);
-          if (idx % 20 === 9 || distFromOrigin > 145) {
-            canyonCliffs.push({ x: pl.x, z: pl.z, scale: pl.scale * 1.15, rotY: pl.rot });
+          if (idx % 24 === 11 || distFromOrigin > 145) {
+            const cliffScale = pl.scale * 0.42;
+            canyonCliffs.push({
+              x: pl.x,
+              y: -(42 * cliffScale) * 0.17,
+              z: pl.z,
+              scale: cliffScale,
+              rotY: Math.atan2(-pl.x, -pl.z) + (((idx % 3) - 1) * 0.16),
+            });
           } else {
             canyonRocks.push({ x: pl.x, z: pl.z, scale: pl.scale * 1.1, rotY: pl.rot });
           }
         }
       });
 
-      // Frame the outer canyon mesa horizon with cliff formations clear of the track
+      // Frame the outer canyon mesa horizon with peak cliff formations clear of the track
       const cliffRingCount = 14;
       const cliffRadius = Math.max(185, trackOuterRadius + 46);
       for (let i = 0; i < cliffRingCount; i++) {
@@ -1375,7 +1506,14 @@ export function buildTrackScene(
           }
         }
         if (safe) {
-          canyonCliffs.push({ x: cx, z: cz, scale: 1.25 + (i % 3) * 0.2, rotY: a + Math.PI * 0.5 });
+          const cliffScale = 0.46 + (i % 3) * 0.09;
+          canyonCliffs.push({
+            x: cx,
+            y: -(42 * cliffScale) * 0.17,
+            z: cz,
+            scale: cliffScale,
+            rotY: Math.atan2(-cx, -cz) + (((i % 3) - 1) * 0.16),
+          });
         }
       }
 
@@ -1383,33 +1521,59 @@ export function buildTrackScene(
       placeWithFallback('cactus_tall', 'env_dry_tree', tallCacti);
       placeWithFallback('cactus_short', 'env_dry_grass', shortCacti);
       placeWithFallback('env_dry_grass', 'cactus_short', dryGrass);
-      placeWithFallback('canyon_rock', 'canyon_cliff', canyonRocks);
-      placeWithFallback('canyon_cliff', 'canyon_rock', canyonCliffs);
+      placeWithFallback('ornamental_grass_plume', 'env_dry_grass', plumes);
+      placeWithFallback('shrub_coastal_cluster', 'env_dry_grass', desertShrubs);
+      placeWithFallback('sierra_granite_boulder_a', 'canyon_rock', graniteA);
+      placeWithFallback('sierra_granite_boulder_b', 'canyon_rock', graniteB);
+      placeWithFallback('canyon_rock', 'env_peak_cliff_mountain_rock', canyonRocks);
+      placeWithFallback('env_peak_cliff_mountain_rock', 'canyon_rock', canyonCliffs);
     }
 
     // ---------------------------------------------------------
-    // COASTAL (actively mixes palms, tall pines, round pines, stylized/large rocks & headland cliffs on shore inside the Water.js ocean)
+    // COASTAL (mixes palms, coast live oaks, redwoods, coastal shrubs, grass plumes, granite boulders & headland cliffs)
     // ---------------------------------------------------------
     else if (track.def.theme === 'coastal') {
       const palms: SceneryPlacement[] = [];
-      const tallPines: SceneryPlacement[] = [];
-      const roundPines: SceneryPlacement[] = [];
+      const liveOaks: SceneryPlacement[] = [];
+      const redwoods: SceneryPlacement[] = [];
+      const coastalShrubs: SceneryPlacement[] = [];
+      const plumes: SceneryPlacement[] = [];
+      const graniteA: SceneryPlacement[] = [];
+      const graniteB: SceneryPlacement[] = [];
       const stylizedRocks: SceneryPlacement[] = [];
-      const largeRocks: SceneryPlacement[] = [];
       const cliffs: SceneryPlacement[] = [];
 
       placements.forEach((pl, idx) => {
         const mod = idx % 12;
-        if (mod === 0 || mod === 6) {
-          stylizedRocks.push({ x: pl.x, z: pl.z, scale: pl.scale * 1.15, rotY: pl.rot });
+        if (mod === 0) {
+          graniteA.push({ x: pl.x, z: pl.z, scale: pl.scale * 1.25, rotY: pl.rot });
+          coastalShrubs.push({
+            x: pl.x + Math.cos(pl.rot) * 1.8,
+            z: pl.z + Math.sin(pl.rot) * 1.8,
+            scale: pl.scale,
+            rotY: pl.rot + 0.8,
+          });
         } else if (mod === 3) {
-          largeRocks.push({ x: pl.x, z: pl.z, scale: pl.scale * 1.15, rotY: pl.rot });
+          graniteB.push({ x: pl.x, z: pl.z, scale: pl.scale * 1.2, rotY: pl.rot });
+        } else if (mod === 6) {
+          stylizedRocks.push({ x: pl.x, z: pl.z, scale: pl.scale * 1.15, rotY: pl.rot });
         } else if (mod === 9 && Math.hypot(pl.x, pl.z) > 125) {
-          cliffs.push({ x: pl.x, z: pl.z, scale: pl.scale * 0.95, rotY: pl.rot });
-        } else if (mod === 2 || mod === 7) {
-          tallPines.push({ x: pl.x, z: pl.z, scale: pl.scale * 0.9, rotY: pl.rot });
+          const cliffScale = pl.scale * 0.36;
+          cliffs.push({
+            x: pl.x,
+            y: -(42 * cliffScale) * 0.17,
+            z: pl.z,
+            scale: cliffScale,
+            rotY: Math.atan2(-pl.x, -pl.z) + (((idx % 3) - 1) * 0.16),
+          });
+        } else if (mod === 2 || mod === 8) {
+          liveOaks.push({ x: pl.x, z: pl.z, scale: pl.scale * 0.94, rotY: pl.rot });
         } else if (mod === 5) {
-          roundPines.push({ x: pl.x, z: pl.z, scale: pl.scale * 0.92, rotY: pl.rot });
+          redwoods.push({ x: pl.x, z: pl.z, scale: pl.scale * 0.88, rotY: pl.rot });
+        } else if (mod === 7) {
+          plumes.push({ x: pl.x, z: pl.z, scale: pl.scale * 1.05, rotY: pl.rot });
+        } else if (mod === 11) {
+          coastalShrubs.push({ x: pl.x, z: pl.z, scale: pl.scale * 1.05, rotY: pl.rot });
         } else {
           palms.push({ x: pl.x, z: pl.z, scale: pl.scale * 0.96, rotY: pl.rot });
         }
@@ -1430,27 +1594,41 @@ export function buildTrackScene(
           }
         }
         if (safe) {
-          cliffs.push({ x: cx, z: cz, scale: 1.05 + (i % 2) * 0.25, rotY: a + Math.PI });
+          const cliffScale = 0.4 + (i % 2) * 0.1;
+          cliffs.push({
+            x: cx,
+            y: -(42 * cliffScale) * 0.17,
+            z: cz,
+            scale: cliffScale,
+            rotY: Math.atan2(-cx, -cz) + (((i % 3) - 1) * 0.15),
+          });
         }
       }
 
-      placeWithFallback('env_palm_tree', 'pine_tall_a', palms, true);
-      placeWithFallback('pine_tall_a', 'env_palm_tree', tallPines, true);
-      placeWithFallback('pine_round', 'env_palm_tree', roundPines, true);
-      placeWithFallback('env_stylized_rocks', 'rock_large', stylizedRocks, true);
-      placeWithFallback('rock_large', 'env_stylized_rocks', largeRocks, true);
-      placeWithFallback('canyon_cliff', 'rock_large', cliffs, true);
+      placeWithFallback('env_palm_tree', 'pine_tall_a', palms, false);
+      placeWithFallback('tree_coast_live_oak', 'pine_round', liveOaks, false);
+      placeWithFallback('tree_coast_redwood', 'pine_tall_a', redwoods, false);
+      placeWithFallback('shrub_coastal_cluster', 'rock_large', coastalShrubs, false);
+      placeWithFallback('ornamental_grass_plume', 'rock_large', plumes, false);
+      placeWithFallback('sierra_granite_boulder_a', 'rock_large', graniteA, false);
+      placeWithFallback('sierra_granite_boulder_b', 'env_stylized_rocks', graniteB, false);
+      placeWithFallback('env_stylized_rocks', 'rock_large', stylizedRocks, false);
+      placeWithFallback('env_peak_cliff_mountain_rock', 'rock_large', cliffs, false);
     }
 
     // ---------------------------------------------------------
     // MIDNIGHT MARINA
-    // Original skyscrapers & harbor towers encircling the Water.js marina
+    // Skyscrapers & harbor towers + manicured plaza berms, planters & ornamental grass
     // ---------------------------------------------------------
     else if (track.def.theme === 'midnight') {
       const skyscraperA: SceneryPlacement[] = [];
       const skyscraperB: SceneryPlacement[] = [];
       const skyscraperC: SceneryPlacement[] = [];
       const buildings: SceneryPlacement[] = [];
+      const plazaBerms: SceneryPlacement[] = [];
+      const planters: SceneryPlacement[] = [];
+      const hedges: SceneryPlacement[] = [];
+      const plumes: SceneryPlacement[] = [];
 
       placements.forEach((pl, idx) => {
         const item: SceneryPlacement = {
@@ -1460,7 +1638,7 @@ export function buildTrackScene(
           rotY: pl.rot,
         };
 
-        const mod = idx % 10;
+        const mod = idx % 12;
 
         if (mod < 3) {
           skyscraperA.push(item);
@@ -1468,15 +1646,25 @@ export function buildTrackScene(
           skyscraperB.push(item);
         } else if (mod < 8) {
           skyscraperC.push(item);
-        } else {
+        } else if (mod === 8 || mod === 9) {
           buildings.push(item);
+        } else if (mod === 10) {
+          plazaBerms.push({ ...item, scale: pl.scale * 0.85 });
+        } else {
+          planters.push({ ...item, scale: pl.scale * 1.1 });
+          hedges.push({ x: pl.x + Math.cos(pl.rot) * 2.2, z: pl.z + Math.sin(pl.rot) * 2.2, scale: pl.scale, rotY: pl.rot });
+          plumes.push({ x: pl.x - Math.cos(pl.rot) * 2.0, z: pl.z - Math.sin(pl.rot) * 2.0, scale: pl.scale, rotY: pl.rot });
         }
       });
 
-      addInstancedGlbProps(group, 'skyscraper_a', skyscraperA, true);
-      addInstancedGlbProps(group, 'skyscraper_b', skyscraperB, true);
-      addInstancedGlbProps(group, 'skyscraper_c', skyscraperC, true);
-      addInstancedGlbProps(group, 'building_a', buildings, true);
+      addInstancedGlbProps(group, 'skyscraper_a', skyscraperA, false);
+      addInstancedGlbProps(group, 'skyscraper_b', skyscraperB, false);
+      addInstancedGlbProps(group, 'skyscraper_c', skyscraperC, false);
+      addInstancedGlbProps(group, 'building_a', buildings, false);
+      addInstancedGlbProps(group, 'courtyard_landscape_berm', plazaBerms, false, sceneryLodChunks);
+      addInstancedGlbProps(group, 'campus_planter_box', planters, false, sceneryLodChunks);
+      addInstancedGlbProps(group, 'shrub_manicured_hedge', hedges, false, sceneryLodChunks);
+      addInstancedGlbProps(group, 'ornamental_grass_plume', plumes, false, sceneryLodChunks);
     }
 
     // ---------------------------------------------------------
@@ -1679,6 +1867,8 @@ export function buildTrackScene(
             }
             inst.instanceMatrix.needsUpdate = true;
             inst.computeBoundingSphere();
+            inst.updateMatrix();
+            inst.matrixAutoUpdate = false;
             propsGroup.add(inst);
           }
           continue;
@@ -1706,17 +1896,40 @@ export function buildTrackScene(
               }
             }
           });
+          obj.updateMatrixWorld(true);
+          obj.traverse((c) => {
+            c.matrixAutoUpdate = false;
+          });
           propsGroup.add(obj);
         }
       }
+      propsGroup.updateMatrixWorld(true);
+      propsGroup.matrixAutoUpdate = false;
     });
   }
+
+  // 11. All-Biome Landmarks, Horizon Silhouettes, Corner Tire Stacks & Marshal Posts
+  const biomeLandmarks = buildBiomeLandmarksAndInfra({
+    track,
+    trackOuterRadius,
+    seaInnerRadius: ringWaterInnerRadius,
+    waterPockets,
+  });
+  group.add(biomeLandmarks.group);
+
+  // Freeze static world matrices on all immovable track geometry so Three.js skips thousands of matrix multiplies every frame
+  group.updateMatrixWorld(true);
+  group.traverse((obj) => {
+    if (obj.userData.dynamicAnimated) return;
+    obj.matrixAutoUpdate = false;
+  });
 
   const dispose = () => {
     disposed = true;
     for (const water of waters) {
-      disposeReflectiveWater(water);
+      water.dispose();
     }
+    biomeLandmarks.dispose();
     group.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh || (obj as THREE.InstancedMesh).isInstancedMesh || (obj as THREE.Points).isPoints) {
         const m = obj as THREE.Mesh;
@@ -1777,6 +1990,12 @@ export function buildTrackScene(
     }
   };
 
+  const setWaterRenderMode = (mode: WaterRenderMode) => {
+    for (let i = 0; i < waters.length; i++) {
+      waters[i].setRenderMode(mode);
+    }
+  };
+
   const weatherBindings: TrackWeatherBindings = {
     theme: track.def.theme,
     oceanMat,
@@ -1788,7 +2007,17 @@ export function buildTrackScene(
     lampBulbMats,
     cityWindowMats,
     lightPostPositions,
+    updateBiomeLandmarks: biomeLandmarks.update,
   };
 
-  return { group, palette, obstacleMeshes, weatherBindings, updateLod, setLowDetailMode, dispose };
+  return {
+    group,
+    palette,
+    obstacleMeshes,
+    weatherBindings,
+    updateLod,
+    setLowDetailMode,
+    setWaterRenderMode,
+    dispose,
+  };
 }

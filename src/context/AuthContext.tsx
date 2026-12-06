@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { apiFetch, setInMemoryCsrfToken } from '../lib/authApi';
 import type { AuthSessionResponse, AuthUser, UserRole, VehicleConfig } from '../shared/types';
+import { parseKnownAuthRoute } from '../shared/routes';
 import { STUDIO_AUTOSAVE_KEY, STUDIO_PROJECTS_STORAGE_KEY } from '../trackBuilder/utils/localDrafts';
 
 export type AuthRouteView = 'login' | 'register' | 'forgot-password' | 'reset-password' | null;
@@ -56,12 +57,7 @@ interface AuthContextValue {
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 function parsePathToAuthView(pathname: string): AuthRouteView {
-  const clean = pathname.replace(/\/+$/, '') || '/';
-  if (clean === '/login') return 'login';
-  if (clean === '/register') return 'register';
-  if (clean === '/forgot-password') return 'forgot-password';
-  if (clean === '/reset-password') return 'reset-password';
-  return null;
+  return parseKnownAuthRoute(pathname);
 }
 
 function readUrlAuthError(): string | null {

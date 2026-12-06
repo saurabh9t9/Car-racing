@@ -5,6 +5,7 @@ export interface EnvMaterialInput {
   hasAlphaMap: boolean;
   isDoubleSided: boolean;
   vertexColors: boolean;
+  opacity?: number;
 }
 
 export interface ResolvedEnvMaterialFlags {
@@ -24,13 +25,18 @@ export interface ResolvedEnvMaterialFlags {
  */
 export function resolveEnvMaterialFlags(input: EnvMaterialInput): ResolvedEnvMaterialFlags {
   const lower = (input.name || '').toLowerCase();
-  if (lower.includes('glass')) {
+  if (lower.includes('glass') || lower.includes('glazing') || lower.includes('vitrine')) {
+    const defaultOpacity = lower.includes('vitrine') ? 0.28 : lower.includes('glazing') ? 0.88 : 0.55;
+    const opacity =
+      typeof input.opacity === 'number' && input.opacity > 0.01 && input.opacity < 0.99
+        ? input.opacity
+        : defaultOpacity;
     return {
       transparent: true,
       alphaTest: 0,
       depthWrite: false,
       doubleSided: true,
-      opacity: 0.55,
+      opacity,
       vertexColors: input.vertexColors,
     };
   }

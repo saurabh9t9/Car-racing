@@ -968,10 +968,10 @@ export const TrackBuilderStudio: React.FC<TrackBuilderStudioProps> = ({
   );
 
   const handleConvertMountainsToProps = useCallback(() => {
-    const chosenId = environment.mountainAssetId ?? 'proj_env_canyon_cliff';
+    const chosenId = environment.mountainAssetId ?? 'proj_env_rocks_peak_cliff_mountain_rock';
     const meta =
       catalog.find((c) => c.id === chosenId) ??
-      catalog.find((c) => c.id === 'proj_env_canyon_cliff') ??
+      catalog.find((c) => c.id === 'proj_env_rocks_peak_cliff_mountain_rock') ??
       catalog.find((c) => c.id === 'proj_env_rock_large') ??
       catalog.find((c) => c.category === 'scenery');
     if (!meta) return;

@@ -8,7 +8,7 @@ import { GAME_MODELS_BUCKET, getSupabaseStoragePublicBaseUrl } from '../src/shar
 const ROOT_DIR = process.cwd();
 const MODELS_ROOT = path.resolve(ROOT_DIR, 'public', 'models');
 const CACHE_PATH = path.resolve(ROOT_DIR, 'node_modules', '.cache', 'model-optimizer.json');
-const OPTIMIZER_VERSION = 'perf60-cars-and-env-v7';
+const OPTIMIZER_VERSION = 'perf60-cars-and-env-v8';
 
 interface OptimizerCacheEntry {
   fingerprint: string;
@@ -122,22 +122,39 @@ function classifyProjectGlb(relPath: string): {
     };
   }
   if (
-    /(skyscraper|building_a|pits_|grandstand|tent|banner_tower|billboard|flag_checkers|race_drag|chinese_|2ff77d68)/.test(
+    lower.startsWith('env/structures/') ||
+    /(skyscraper|building_a|pits_|grandstand|tent|banner_tower|billboard|flag_checkers|race_drag|chinese_|2ff77d68|canopy|pavilion|amphitheatre|bridge|ramp)/.test(
       lower,
     )
   ) {
-    const isTower = /skyscraper/.test(lower);
+    let footprintRadius = 4.2;
+    if (/(bay_view_canopy|gradient_canopy|amphitheatre|bridge)/.test(lower)) {
+      footprintRadius = 14.0;
+    } else if (/campus_office_pavilion/.test(lower)) {
+      footprintRadius = 10.0;
+    } else if (/skyscraper/.test(lower)) {
+      footprintRadius = 7.5;
+    } else if (/ramp/.test(lower)) {
+      footprintRadius = 4.0;
+    }
     return {
       category: 'structures',
       defaultScale: 1,
-      footprintRadius: isTower ? 7.5 : 4.2,
+      footprintRadius,
       description: 'Circuit building or structure .GLB (compressed Meshopt + WebP)',
     };
+  }
+  let footprintRadius = 3.0;
+  if (/ridgeline/.test(lower)) footprintRadius = 12.0;
+  else if (/courtyard.*berm/.test(lower)) footprintRadius = 5.0;
+  else if (/tree_coast_/.test(lower)) footprintRadius = 3.5;
+  else if (/(planter_box|shrub_|ornamental_grass|boulder|flamingo|pinwheel)/.test(lower)) {
+    footprintRadius = 1.8;
   }
   return {
     category: 'scenery',
     defaultScale: 1,
-    footprintRadius: 3.0,
+    footprintRadius,
     description: 'Environment scenery prop .GLB (compressed Meshopt + WebP)',
   };
 }
@@ -170,6 +187,7 @@ const UPPERCASE_WORDS = new Set([
   'g82',
   'jp',
   'lods',
+  'v6',
 ]);
 
 function formatAssetName(relPath: string): string {
@@ -247,6 +265,7 @@ export async function scanAndBuildProjectModelCatalog(
 
     for (const fullPath of files.sort()) {
       const rel = path.relative(MODELS_ROOT, fullPath).split(path.sep).join('/');
+      if (rel.toLowerCase() === 'env/props/props.glb') continue;
       const stat = await fsp.stat(fullPath).catch(() => null);
       if (!stat) continue;
 

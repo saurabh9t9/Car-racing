@@ -551,7 +551,7 @@ export const RaceHud: React.FC<RaceHudProps> = ({
         className={`fixed top-[max(0.6rem,calc(var(--safe-top)+0.2rem))] left-[max(0.6rem,calc(var(--safe-left)+0.4rem))] min-[480px]:top-4 min-[480px]:left-[max(1rem,calc(var(--safe-left)+0.75rem))] ${widgetLayerZ} ${editFrameClass('stats', 'rounded-sm')}`}
       >
         <div
-          className="flex items-center gap-1.5 min-[480px]:gap-2.5 sm:gap-3.5 px-2.5 min-[480px]:px-3.5 sm:px-4 py-1 min-[480px]:py-1.5 sm:py-2 pr-4 min-[480px]:pr-5 sm:pr-6 bg-[#100d11]/80 backdrop-blur-md border-t-2 border-l-2 border-[#ff6b1a] shadow-[0_0_14px_rgba(255,90,0,0.22)]"
+          className="flex items-center gap-1.5 min-[480px]:gap-2.5 sm:gap-3.5 px-2.5 min-[480px]:px-3.5 sm:px-4 py-1 min-[480px]:py-1.5 sm:py-2 pr-4 min-[480px]:pr-5 sm:pr-6 bg-[#100d11]/90 border-t-2 border-l-2 border-[#ff6b1a] shadow-[0_0_14px_rgba(255,90,0,0.22)]"
           style={{
             clipPath: 'polygon(0 0, 100% 0, calc(100% - 14px) 100%, 0 100%)',
           }}
@@ -873,7 +873,7 @@ export const RaceHud: React.FC<RaceHudProps> = ({
       {settingsOpen && settingsTab === 'hud' && (
         <div
           data-testid="hud-settings-modal"
-          className="fixed inset-0 z-20 bg-[#0c0a0d]/45 backdrop-blur-sm flex items-center justify-center pointer-events-none p-2.5 overflow-hidden"
+          className="fixed inset-0 z-20 bg-[#0c0a0d]/60 flex items-center justify-center pointer-events-none p-2.5 overflow-hidden"
         >
           <div className="pointer-events-auto z-40 w-full max-w-[356px] rounded-2xl glass-panel border border-white/15 px-3.5 py-3 space-y-2.5 overflow-hidden">
             {/* Section Tabs + Close */}

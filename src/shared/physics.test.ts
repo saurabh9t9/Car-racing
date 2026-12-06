@@ -752,6 +752,28 @@ test('adaptive graphics scaler guards 60+ FPS via fast downgrade, resolution sca
   assert.equal(computeEffectivePixelRatio(2, 1.5, 0.75, true), 1);
   assert.equal(computeEffectivePixelRatio(2, 1.25, 1.0, false), 1.25);
   assert.equal(computeEffectivePixelRatio(2, 1.0, 0.75, false), 0.75);
+
+  // High-refresh 120Hz display scales thresholds upward to sustain 110–120 FPS
+  let hz120State: import('./graphicsQuality').AdaptiveQualityState = {
+    level: 'HIGH',
+    resolutionScale: 1.0,
+    lowFpsWindows: 0,
+    highFpsWindows: 0,
+    nextChangeAt: 0,
+  };
+  res = stepAdaptiveQualityState(hz120State, 88, 1000, 'HIGH', 120);
+  assert.equal(res.changed, true);
+  assert.equal(res.state.level, 'MEDIUM');
+  hz120State = res.state;
+
+  // Sustained 116+ FPS recovers MEDIUM -> HIGH on 120Hz displays
+  now = 4000;
+  for (let i = 0; i < 4; i++) {
+    res = stepAdaptiveQualityState(hz120State, 116, now, 'HIGH', 120);
+    hz120State = res.state;
+    now += 1000;
+  }
+  assert.equal(hz120State.level, 'HIGH');
 });
 
 test('audio volume helpers clamp smoothly and perf detail rows omit FPS', async () => {
@@ -1123,5 +1145,52 @@ test('computeChaseCameraFraming matches close foreground car framing on landscap
   const pBumper = projectPointInChaseCam(0, 0.12, -2.3, portraitAspect, portraitFraming);
   assert.ok(pLeft.u > 0.1 && pRight.u < 0.9, `portrait car must stay inside [0.10, 0.90], got [${pLeft.u.toFixed(3)}, ${pRight.u.toFixed(3)}]`);
   assert.ok(pBumper.v < 0.84, `portrait rear bumper must clear bottom touch controls (< 0.84), got ${pBumper.v.toFixed(3)}`);
+});
+
+test('route helpers classify known app/auth paths vs 404 out-of-bounds routes', async () => {
+  const { isKnownAppPath, isNotFoundAppPath, normalizeAppPathname, parseKnownAuthRoute } = await import(
+    './routes'
+  );
+
+  assert.equal(normalizeAppPathname('/login///'), '/login');
+  assert.equal(normalizeAppPathname('/'), '/');
+  assert.equal(parseKnownAuthRoute('/login'), 'login');
+  assert.equal(parseKnownAuthRoute('/register/'), 'register');
+  assert.equal(parseKnownAuthRoute('/forgot-password'), 'forgot-password');
+  assert.equal(parseKnownAuthRoute('/reset-password'), 'reset-password');
+  assert.equal(parseKnownAuthRoute('/unknown'), null);
+
+  assert.equal(isKnownAppPath('/'), true);
+  assert.equal(isKnownAppPath('/login'), true);
+  assert.equal(isNotFoundAppPath('/'), false);
+  assert.equal(isNotFoundAppPath('/register'), false);
+  assert.equal(isNotFoundAppPath('/404'), true);
+  assert.equal(isNotFoundAppPath('/does-not-exist'), true);
+  assert.equal(isNotFoundAppPath('/tracks/unknown-circuit'), true);
+});
+
+test('404 artwork image_04b257da.png and optimized peak_cliff_mountain_rock GLB exist cleanly without stale files', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+
+  const notFoundImg = path.resolve(process.cwd(), 'public/assets/aistudio/image_04b257da.png');
+  assert.ok(fs.existsSync(notFoundImg), 'Expected image_04b257da.png in public/assets/aistudio/');
+  assert.equal(
+    fs.existsSync(path.resolve(process.cwd(), 'public/assets/aistudio/404_page.webp')),
+    false,
+    'Previous 404_page.webp should be deleted',
+  );
+
+  const cliffGlb = path.resolve(
+    process.cwd(),
+    'public/models/env/rocks/peak_cliff_mountain_rock.glb',
+  );
+  assert.ok(fs.existsSync(cliffGlb), 'Expected peak_cliff_mountain_rock.glb in public/models/env/rocks/');
+  const stat = fs.statSync(cliffGlb);
+  assert.ok(stat.size > 50_000 && stat.size < 2_500_000, `Expected optimized GLB size, got ${stat.size}`);
+
+  // Root upload placeholders must no longer clutter workspace root
+  assert.equal(fs.existsSync(path.resolve(process.cwd(), '404 page.png')), false);
+  assert.equal(fs.existsSync(path.resolve(process.cwd(), 'peak_cliff_mountain_rock.glb')), false);
 });
 

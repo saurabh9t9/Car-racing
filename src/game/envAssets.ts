@@ -44,6 +44,7 @@ export type EnvModelId =
   | 'env_palm_tree'
   | 'env_dry_tree'
   | 'env_dry_grass'
+  | 'env_peak_cliff_mountain_rock'
   | 'sakura_statue'
   | 'sakura_cherry_trees'
   | 'sakura_chinese_architecture'
@@ -51,22 +52,51 @@ export type EnvModelId =
   | 'sakura_chinese_hall'
   | 'sakura_japanese_temple'
   | 'sakura_lamp_pagoda'
-  | 'sakura_drum';
+  | 'sakura_drum'
+  | 'santa_cruz_ridgeline'
+  | 'sierra_granite_boulder_a'
+  | 'sierra_granite_boulder_b'
+  | 'tree_coast_live_oak'
+  | 'tree_coast_redwood'
+  | 'shrub_coastal_cluster'
+  | 'shrub_manicured_hedge'
+  | 'ornamental_grass_plume'
+  | 'bay_view_canopy_pavilion'
+  | 'gradient_canopy_building'
+  | 'campus_office_pavilion'
+  | 'campus_office_pavilion_v6'
+  | 'shoreline_amphitheatre'
+  | 'campus_bridge'
+  | 'campus_jump_ramp'
+  | 'campus_landing_ramp'
+  | 'campus_planter_box'
+  | 'courtyard_berm'
+  | 'courtyard_landscape_berm'
+  | 'pink_flamingo'
+  | 'pinwheel'
+  | 'campus_snack_cart'
+  | 'campus_cafe_set'
+  | 'campus_market_umbrella';
 
 interface EnvModelSpec {
   id: EnvModelId;
   file: string;
   targetHeight: number;
+  subNodeName?: string;
   variant?:
     | 'alpine_rock'
     | 'alpine_tree'
     | 'canyon_rock'
+    | 'peak_cliff'
     | 'cactus'
     | 'night_city'
     | 'light_post'
     | 'gantry'
     | 'racing_prop'
     | 'barrier_white'
+    | 'campus_pbr'
+    | 'campus_foliage'
+    | 'campus_arch'
     | 'default';
 }
 
@@ -94,12 +124,43 @@ const ENV_MODEL_SPECS: EnvModelSpec[] = [
   { id: 'skyscraper_b', file: '/models/env/skyscraper_b.glb', targetHeight: 48.0, variant: 'night_city' },
   { id: 'skyscraper_c', file: '/models/env/skyscraper_c.glb', targetHeight: 42.0, variant: 'night_city' },
   { id: 'building_a', file: '/models/env/building_a.glb', targetHeight: 19.0, variant: 'night_city' },
-  { id: 'env_spruce_trees', file: '/models/env/trees/spruce_trees.glb', targetHeight: 12, variant: 'alpine_tree',},
-  { id: 'env_lowpoly_tree', file: '/models/env/trees/tree_low_poly_lowpoly.glb', targetHeight: 9, variant: 'alpine_tree',},
-  { id: 'env_stylized_rocks', file: '/models/env/rocks/stylized_rocks.glb', targetHeight: 4, variant: 'alpine_rock',},
-  { id: 'env_palm_tree', file: '/models/env/trees/palm_tree_tall.glb', targetHeight: 11, variant: 'default',},
-  { id: 'env_dry_tree', file: '/models/env/trees/dry_tree_vurvur_house_5.glb', targetHeight: 8, variant: 'default',},
-  { id: 'env_dry_grass', file: '/models/env/trees/dry_realistic_grass_lods_1.glb', targetHeight: 2, variant: 'default',},
+  { id: 'env_spruce_trees', file: '/models/env/trees/spruce_trees.glb', targetHeight: 12, variant: 'alpine_tree' },
+  { id: 'env_lowpoly_tree', file: '/models/env/trees/tree_low_poly_lowpoly.glb', targetHeight: 9, variant: 'alpine_tree' },
+  { id: 'env_stylized_rocks', file: '/models/env/rocks/stylized_rocks.glb', targetHeight: 4, variant: 'alpine_rock' },
+  { id: 'env_palm_tree', file: '/models/env/trees/palm_tree_tall.glb', targetHeight: 11, variant: 'default' },
+  { id: 'env_dry_tree', file: '/models/env/trees/dry_tree_vurvur_house_5.glb', targetHeight: 8, variant: 'default' },
+  { id: 'env_dry_grass', file: '/models/env/trees/dry_realistic_grass_lods_1.glb', targetHeight: 2, variant: 'default' },
+  { id: 'env_peak_cliff_mountain_rock', file: '/models/env/rocks/peak_cliff_mountain_rock.glb', targetHeight: 42.0, variant: 'peak_cliff' },
+
+  // Detailed PBR Rocks, Horizon Ridgelines & Foliage
+  { id: 'santa_cruz_ridgeline', file: '/models/env/rocks/santa_cruz_ridgeline.glb', targetHeight: 24.0, variant: 'campus_pbr' },
+  { id: 'sierra_granite_boulder_a', file: '/models/env/rocks/sierra_granite_boulder_a.glb', targetHeight: 1.9, variant: 'campus_pbr' },
+  { id: 'sierra_granite_boulder_b', file: '/models/env/rocks/sierra_granite_boulder_b.glb', targetHeight: 1.45, variant: 'campus_pbr' },
+  { id: 'tree_coast_live_oak', file: '/models/env/trees/tree_coast_live_oak.glb', targetHeight: 9.8, variant: 'campus_foliage' },
+  { id: 'tree_coast_redwood', file: '/models/env/trees/tree_coast_redwood.glb', targetHeight: 16.8, variant: 'campus_foliage' },
+  { id: 'shrub_coastal_cluster', file: '/models/env/trees/shrub_coastal_cluster.glb', targetHeight: 1.35, variant: 'campus_foliage' },
+  { id: 'shrub_manicured_hedge', file: '/models/env/trees/shrub_manicured_hedge.glb', targetHeight: 1.15, variant: 'campus_foliage' },
+  { id: 'ornamental_grass_plume', file: '/models/env/trees/ornamental_grass_plume.glb', targetHeight: 1.35, variant: 'campus_foliage' },
+
+  // Architectural Structures, Venues, Bridges & Stunt Ramps
+  { id: 'bay_view_canopy_pavilion', file: '/models/env/structures/bay_view_canopy_pavilion.glb', targetHeight: 15.5, variant: 'campus_arch' },
+  { id: 'gradient_canopy_building', file: '/models/env/structures/gradient_canopy_building.glb', targetHeight: 17.0, variant: 'campus_arch' },
+  { id: 'campus_office_pavilion', file: '/models/env/structures/campus_office_pavilion.glb', targetHeight: 13.5, variant: 'campus_arch' },
+  { id: 'campus_office_pavilion_v6', file: '/models/env/structures/campus_office_pavilion_v6.glb', targetHeight: 13.6, variant: 'campus_arch' },
+  { id: 'shoreline_amphitheatre', file: '/models/env/structures/shoreline_amphitheatre.glb', targetHeight: 22.0, variant: 'campus_arch' },
+  { id: 'campus_bridge', file: '/models/env/structures/bridge.glb', targetHeight: 7.5, variant: 'campus_arch' },
+  { id: 'campus_jump_ramp', file: '/models/env/structures/campus_jump_ramp.glb', targetHeight: 1.55, variant: 'campus_pbr' },
+  { id: 'campus_landing_ramp', file: '/models/env/structures/campus_landing_ramp.glb', targetHeight: 1.45, variant: 'campus_pbr' },
+
+  // Paddock, Courtyard & Coastal Sculptural Props
+  { id: 'campus_planter_box', file: '/models/env/props/campus_planter_box.glb', targetHeight: 1.4, variant: 'campus_pbr' },
+  { id: 'courtyard_berm', file: '/models/env/props/courtyard_berm.glb', targetHeight: 2.3, variant: 'campus_pbr' },
+  { id: 'courtyard_landscape_berm', file: '/models/env/props/courtyard_landscape_berm.glb', targetHeight: 2.6, variant: 'campus_pbr' },
+  { id: 'pink_flamingo', file: '/models/env/props/pink_flamingo.glb', targetHeight: 1.15, variant: 'campus_pbr' },
+  { id: 'pinwheel', file: '/models/env/props/pinwheel.glb', targetHeight: 7.5, variant: 'campus_pbr' },
+  { id: 'campus_snack_cart', file: '/models/env/props/props.glb', subNodeName: 'Campus_Snack_Cart_V6', targetHeight: 2.55, variant: 'campus_pbr' },
+  { id: 'campus_cafe_set', file: '/models/env/props/props.glb', subNodeName: 'Campus_Umbrella_Cafe_Set_V6', targetHeight: 2.75, variant: 'campus_pbr' },
+  { id: 'campus_market_umbrella', file: '/models/env/props/props.glb', subNodeName: 'Campus_Market_Umbrella_Solo_V6', targetHeight: 2.75, variant: 'campus_pbr' },
 
   // Sakura Pass assets: scaled to realistic circuit proportions so groves & temples stay clear of barriers.
   { id: 'sakura_statue', file: '/models/env/sakura pass/2ff77d68adf6448a936fa1b1575133cb.glb', targetHeight: 3.2, variant: 'default' },
@@ -141,20 +202,46 @@ const envAssetCache = new Map<EnvModelId, NormalizedEnvAsset>();
 const envPreloadPromises = new Map<TrackTheme, Promise<void>>();
 const completedThemes = new Set<TrackTheme>();
 const pendingEnvLoads = new Map<EnvModelId, Promise<void>>();
+const parsedGlbSceneCache = new Map<string, Promise<THREE.Group>>();
 let envLoader: GLTFLoader | null = null;
 
 const COMMON_ENV_MODEL_IDS: readonly EnvModelId[] = [
   'race_drag_start_and_finish_line', 'grandstand_covered', 'pits_garage', 'pits_office',
   'banner_tower', 'billboard', 'flag_checkers', 'light_post', 'tent',
   'barrier_red', 'barrier_white', 'pylon',
+  'campus_planter_box', 'shrub_manicured_hedge', 'courtyard_landscape_berm',
+  'campus_snack_cart', 'campus_cafe_set', 'campus_market_umbrella',
+  'campus_jump_ramp', 'campus_landing_ramp', 'campus_bridge',
 ];
 
 const THEME_ENV_MODEL_IDS: Record<TrackTheme, readonly EnvModelId[]> = {
-  alpine: ['pine_tall_a', 'pine_round', 'rock_large', 'env_spruce_trees', 'env_lowpoly_tree', 'env_stylized_rocks'],
-  sunset: ['canyon_rock', 'canyon_cliff', 'cactus_tall', 'cactus_short', 'env_dry_tree', 'env_dry_grass'],
-  midnight: ['skyscraper_a', 'skyscraper_b', 'skyscraper_c', 'building_a'],
-  coastal: ['pine_tall_a', 'pine_round', 'rock_large', 'canyon_cliff', 'env_palm_tree', 'env_stylized_rocks'],
-  sakura: ['env_spruce_trees', 'env_stylized_rocks', 'sakura_statue', 'sakura_cherry_trees', 'sakura_chinese_architecture', 'sakura_fantasy_architecture', 'sakura_chinese_hall', 'sakura_japanese_temple', 'sakura_lamp_pagoda', 'sakura_drum'],
+  alpine: [
+    'pine_tall_a', 'pine_round', 'rock_large', 'env_spruce_trees', 'env_lowpoly_tree', 'env_stylized_rocks',
+    'env_peak_cliff_mountain_rock', 'santa_cruz_ridgeline', 'tree_coast_redwood', 'tree_coast_live_oak',
+    'sierra_granite_boulder_a', 'sierra_granite_boulder_b', 'ornamental_grass_plume', 'campus_office_pavilion',
+  ],
+  sunset: [
+    'canyon_rock', 'cactus_tall', 'cactus_short', 'env_dry_tree', 'env_dry_grass',
+    'env_peak_cliff_mountain_rock', 'santa_cruz_ridgeline', 'sierra_granite_boulder_a', 'sierra_granite_boulder_b',
+    'ornamental_grass_plume', 'shrub_coastal_cluster',
+  ],
+  midnight: [
+    'skyscraper_a', 'skyscraper_b', 'skyscraper_c', 'building_a',
+    'gradient_canopy_building', 'campus_office_pavilion_v6', 'bay_view_canopy_pavilion',
+    'shoreline_amphitheatre', 'courtyard_berm', 'ornamental_grass_plume', 'pinwheel',
+  ],
+  coastal: [
+    'pine_tall_a', 'pine_round', 'rock_large', 'env_palm_tree', 'env_stylized_rocks',
+    'env_peak_cliff_mountain_rock', 'santa_cruz_ridgeline', 'tree_coast_live_oak', 'tree_coast_redwood',
+    'shrub_coastal_cluster', 'ornamental_grass_plume', 'sierra_granite_boulder_a', 'sierra_granite_boulder_b',
+    'shoreline_amphitheatre', 'bay_view_canopy_pavilion', 'campus_office_pavilion_v6', 'pink_flamingo', 'pinwheel',
+  ],
+  sakura: [
+    'env_spruce_trees', 'env_stylized_rocks', 'env_peak_cliff_mountain_rock', 'santa_cruz_ridgeline',
+    'sierra_granite_boulder_a', 'sierra_granite_boulder_b', 'ornamental_grass_plume',
+    'sakura_statue', 'sakura_cherry_trees', 'sakura_chinese_architecture', 'sakura_fantasy_architecture',
+    'sakura_chinese_hall', 'sakura_japanese_temple', 'sakura_lamp_pagoda', 'sakura_drum',
+  ],
 };
 
 const TERRAIN_TEXTURE_BY_THEME: Record<TrackTheme, { key: keyof typeof TEX_URLS; repeatX: number; repeatY: number }> = {
@@ -268,7 +355,9 @@ export function getGaragePaddockTexture(maxAnisotropy: number): THREE.Texture {
 function upgradeMaterialForPbr(
   origMat: THREE.Material,
   variant: EnvModelSpec['variant'],
+  specId?: EnvModelId,
 ): THREE.Material {
+  const stdOrig = origMat as THREE.MeshStandardMaterial;
   const name = (origMat.name || '').toLowerCase();
   const baseColor =
     'color' in origMat && origMat.color instanceof THREE.Color
@@ -279,14 +368,35 @@ function upgradeMaterialForPbr(
     map.colorSpace = THREE.SRGBColorSpace;
   }
 
-  let roughness = 0.78;
-  let metalness = 0.08;
-  let emissiveHex = 0x000000;
-  let emissiveIntensity = 0;
+  const isCampusPbr =
+    variant === 'campus_pbr' || variant === 'campus_foliage' || variant === 'campus_arch';
+  const normalMap = isCampusPbr && stdOrig.normalMap ? stdOrig.normalMap : null;
+  const roughnessMap = isCampusPbr && stdOrig.roughnessMap ? stdOrig.roughnessMap : null;
+  const metalnessMap = isCampusPbr && stdOrig.metalnessMap ? stdOrig.metalnessMap : null;
+  const aoMap = isCampusPbr && stdOrig.aoMap ? stdOrig.aoMap : null;
+  const origEmissiveMap =
+    isCampusPbr && stdOrig.emissiveMap ? (stdOrig.emissiveMap as THREE.Texture) : null;
+  if (origEmissiveMap) {
+    origEmissiveMap.colorSpace = THREE.SRGBColorSpace;
+  }
+
+  let roughness = isCampusPbr ? (stdOrig.roughness ?? 0.85) : 0.78;
+  let metalness = isCampusPbr ? (stdOrig.metalness ?? 0.05) : 0.08;
+  let emissiveHex =
+    isCampusPbr && stdOrig.emissive ? stdOrig.emissive.getHex() : 0x000000;
+  let emissiveIntensity = isCampusPbr ? (stdOrig.emissiveIntensity ?? 1.0) : 0;
   let envMapIntensity = 0.55;
 
-  // Natural PBR palettes so foliage, rocks, and racing structures look grounded instead of pastel
-  if (variant === 'alpine_tree') {
+  if (variant === 'campus_foliage') {
+    envMapIntensity = 0.22;
+  } else if (variant === 'campus_pbr') {
+    envMapIntensity = 0.58;
+  } else if (variant === 'campus_arch') {
+    envMapIntensity = 0.76;
+    if (origEmissiveMap || (emissiveHex !== 0x000000 && specId !== 'santa_cruz_ridgeline')) {
+      emissiveIntensity = Math.max(0.45, emissiveIntensity);
+    }
+  } else if (variant === 'alpine_tree') {
     envMapIntensity = 0.12;
     if (name.includes('leaf')) {
       baseColor.setHex(0x1b4729);
@@ -315,6 +425,10 @@ function upgradeMaterialForPbr(
     else baseColor.setHex(0x5c2b1a);
     roughness = 0.92;
     metalness = 0.02;
+  } else if (variant === 'peak_cliff') {
+    envMapIntensity = 0.24;
+    roughness = 0.9;
+    metalness = 0.03;
   } else if (variant === 'cactus') {
     envMapIntensity = 0.14;
     baseColor.setHex(0x2f5e2c);
@@ -390,7 +504,6 @@ function upgradeMaterialForPbr(
     }
   }
 
-  const stdOrig = origMat as THREE.MeshStandardMaterial;
   const alphaMap = stdOrig.alphaMap ?? null;
   const flags = resolveEnvMaterialFlags({
     name: origMat.name || '',
@@ -399,12 +512,17 @@ function upgradeMaterialForPbr(
     hasAlphaMap: Boolean(alphaMap),
     isDoubleSided: origMat.side === THREE.DoubleSide,
     vertexColors: Boolean(origMat.vertexColors),
+    opacity: isCampusPbr ? origMat.opacity : undefined,
   });
 
   const std = new THREE.MeshStandardMaterial({
     name: origMat.name,
     color: map && variant !== 'night_city' ? 0xffffff : baseColor,
     map: map ?? null,
+    normalMap,
+    roughnessMap,
+    metalnessMap,
+    aoMap,
     alphaMap,
     alphaTest: flags.alphaTest,
     transparent: flags.transparent,
@@ -416,14 +534,20 @@ function upgradeMaterialForPbr(
     metalness,
     emissive: emissiveHex,
     emissiveIntensity,
-    emissiveMap: variant === 'night_city' && map ? map : null,
+    emissiveMap: variant === 'night_city' && map ? map : origEmissiveMap,
     envMapIntensity,
   });
+  if (normalMap && stdOrig.normalScale) {
+    std.normalScale.copy(stdOrig.normalScale);
+  }
   std.userData.sharedEnvMat = true;
   if (variant === 'light_post' && name.includes('pylon')) {
     std.userData.isLampBulb = true;
   }
-  if (variant === 'night_city' && map) {
+  if (
+    (variant === 'night_city' && map) ||
+    (variant === 'campus_arch' && (origEmissiveMap || emissiveHex !== 0x000000))
+  ) {
     std.userData.isCityWindow = true;
   }
   return std;
@@ -444,9 +568,9 @@ function normalizeEnvModel(
     if ((obj as THREE.Mesh).isMesh) {
       const m = obj as THREE.Mesh;
       if (Array.isArray(m.material)) {
-        m.material = m.material.map((mat) => upgradeMaterialForPbr(mat, spec.variant));
+        m.material = m.material.map((mat) => upgradeMaterialForPbr(mat, spec.variant, spec.id));
       } else if (m.material) {
-        m.material = upgradeMaterialForPbr(m.material, spec.variant);
+        m.material = upgradeMaterialForPbr(m.material, spec.variant, spec.id);
       }
       m.castShadow = false;
       m.receiveShadow = true;
@@ -613,13 +737,17 @@ function getEnvMaterialMergeKey(mat: THREE.Material): string {
   const mapId = std.map ? std.map.uuid : 'none';
   const alphaMapId = std.alphaMap ? std.alphaMap.uuid : 'none';
   const emMapId = std.emissiveMap ? std.emissiveMap.uuid : 'none';
+  const normMapId = std.normalMap ? std.normalMap.uuid : 'none';
+  const roughMapId = std.roughnessMap ? std.roughnessMap.uuid : 'none';
+  const metalMapId = std.metalnessMap ? std.metalnessMap.uuid : 'none';
+  const aoMapId = std.aoMap ? std.aoMap.uuid : 'none';
   const r = Math.round((std.roughness ?? 0.5) * 100);
   const m = Math.round((std.metalness ?? 0) * 100);
   const ei = Math.round((std.emissiveIntensity ?? 0) * 100);
   const envI = Math.round((std.envMapIntensity ?? 1) * 100);
   const op = Math.round((std.opacity ?? 1) * 100);
   const at = Math.round((std.alphaTest ?? 0) * 100);
-  return `${mat.type}|${col}|${em}|${mapId}|${alphaMapId}|${emMapId}|${r}|${m}|${ei}|${envI}|${std.transparent ? 1 : 0}|${op}|${at}|${std.depthWrite ? 1 : 0}|${std.vertexColors ? 1 : 0}|${std.side}`;
+  return `${mat.type}|${col}|${em}|${mapId}|${alphaMapId}|${emMapId}|${normMapId}|${roughMapId}|${metalMapId}|${aoMapId}|${r}|${m}|${ei}|${envI}|${std.transparent ? 1 : 0}|${op}|${at}|${std.depthWrite ? 1 : 0}|${std.vertexColors ? 1 : 0}|${std.side}`;
 }
 
 function mergeEnvPartsByMaterial(rawParts: EnvMeshPart[]): EnvMeshPart[] {
@@ -642,7 +770,15 @@ function mergeEnvPartsByMaterial(rawParts: EnvMeshPart[]): EnvMeshPart[] {
       continue;
     }
     const stdMat = material as THREE.MeshStandardMaterial;
-    const includeUv = Boolean(stdMat.map || stdMat.alphaMap || stdMat.emissiveMap);
+    const includeUv = Boolean(
+      stdMat.map ||
+        stdMat.alphaMap ||
+        stdMat.emissiveMap ||
+        stdMat.normalMap ||
+        stdMat.roughnessMap ||
+        stdMat.metalnessMap ||
+        stdMat.aoMap,
+    );
     const includeColor = Boolean(stdMat.vertexColors);
     const prepared: THREE.BufferGeometry[] = [];
     for (const p of groupParts) {
@@ -667,12 +803,57 @@ function mergeEnvPartsByMaterial(rawParts: EnvMeshPart[]): EnvMeshPart[] {
   return mergedParts;
 }
 
+async function loadParsedGlbScene(file: string): Promise<{ scene: THREE.Group; relativePath: string }> {
+  const cached = parsedGlbSceneCache.get(file);
+  if (cached) {
+    return {
+      scene: await cached,
+      relativePath: file.replace(/^\/models\//, ''),
+    };
+  }
+  let resolvedRelPath = file.replace(/^\/models\//, '');
+  const parsePromise = (async () => {
+    const loader = getEnvGltfLoader();
+    const { buffer, relativePath, fromCdn } = await fetchModelBufferWithSource(file, {
+      validateGlb: true,
+    });
+    resolvedRelPath = relativePath;
+    const resourcePath = getResourceBasePathForEnvModels(fromCdn);
+    const gltf = await new Promise<{ scene: THREE.Group }>((resolve, reject) => {
+      loader.parse(buffer, resourcePath, (parsed) => resolve(parsed), reject);
+    });
+    return gltf.scene;
+  })();
+  parsedGlbSceneCache.set(file, parsePromise);
+  try {
+    const scene = await parsePromise;
+    return { scene, relativePath: resolvedRelPath };
+  } catch (err) {
+    parsedGlbSceneCache.delete(file);
+    throw err;
+  }
+}
+
 async function loadEnvironmentModel(spec: EnvModelSpec): Promise<void> {
   if (envAssetCache.has(spec.id)) return;
   const pending = pendingEnvLoads.get(spec.id);
   if (pending) return pending;
 
   const load = (async () => {
+    if (spec.subNodeName) {
+      const { scene: bundleScene, relativePath } = await loadParsedGlbScene(spec.file);
+      const targetNode = bundleScene.getObjectByName(spec.subNodeName);
+      if (!targetNode) {
+        throw new Error(`Sub-node "${spec.subNodeName}" missing in ${spec.file}`);
+      }
+      const rootGroup = new THREE.Group();
+      rootGroup.add(targetNode.clone(true));
+      const normalized = normalizeEnvModel(spec, rootGroup);
+      envAssetCache.set(spec.id, normalized);
+      recordGlbLoaded(`${relativePath}#${spec.subNodeName}`);
+      return;
+    }
+
     const loader = getEnvGltfLoader();
     const { buffer, relativePath, fromCdn } = await fetchModelBufferWithSource(spec.file, {
       validateGlb: true,
@@ -780,7 +961,15 @@ export function warmUpEnvTextures(renderer: THREE.WebGLRenderer): void {
         const mats = Array.isArray(m.material) ? m.material : [m.material];
         for (const mat of mats) {
           const std = mat as THREE.MeshStandardMaterial;
-          for (const tex of [std.map, std.alphaMap, std.emissiveMap]) {
+          for (const tex of [
+            std.map,
+            std.alphaMap,
+            std.emissiveMap,
+            std.normalMap,
+            std.roughnessMap,
+            std.metalnessMap,
+            std.aoMap,
+          ]) {
             if (tex && !tex.userData._gpuInited) {
               tex.userData._gpuInited = true;
               renderer.initTexture(tex);

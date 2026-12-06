@@ -465,7 +465,7 @@ export const EnvironmentPanel: React.FC<EnvironmentPanelProps> = ({
               }
               className="w-full rounded-xl border border-orange-500/30 bg-[#0D0F14] px-2 py-1.5 text-[11px] text-slate-100 outline-none focus:border-orange-500"
             >
-              <option value="">Default Horizon Peaks</option>
+              <option value="">Default: Peak Cliff Mountain Rock</option>
               {mountainCandidates.map((item) => (
                 <option key={item.id} value={item.id}>
                   {item.isCustom ? `★ Custom: ${item.name}` : item.name}
