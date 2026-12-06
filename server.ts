@@ -64,6 +64,14 @@ import {
   stepVehicle,
   updateStandings,
 } from './src/shared/physics';
+import {
+  computeOpenWorldBotInput,
+  createOpenWorldRacers,
+  OPEN_WORLD_TRACK_DEF,
+  OPEN_WORLD_TRACK_ID,
+  stepOpenWorldVehicle,
+  warpRacerToZone,
+} from './src/shared/openWorld';
 import type {
   ClientMessage,
   CompiledTrack,
@@ -245,25 +253,6 @@ function startRaceInRoom(room: Room): void {
     player.inputAck = 0;
   }
 
-  const trackDef = room.pinnedTrack ?? getTrackById(room.config.trackId) ?? STARTER_TRACKS[0];
-  room.pinnedTrack = trackDef;
-  const compiled = compileTrack(trackDef, 240);
-  room.compiledTrack = compiled;
-  const boxes: WorldOBB[] = [];
-  for (const prop of trackDef.placedProps ?? []) {
-    if (prop.solidPhysics === false || !prop.colliders || prop.colliders.length === 0) continue;
-    boxes.push(
-      ...buildWorldOBBs(
-        prop.instanceId,
-        prop.colliders,
-        prop.position,
-        prop.rotation[1],
-        prop.scale,
-      ),
-    );
-  }
-  room.placedPropBoxes = boxes;
-
   const entries: Array<{ id: string; name: string; isBot: boolean; car: VehicleConfig; ready: boolean }> = [];
   for (const p of room.players.values()) {
     entries.push({
@@ -287,9 +276,37 @@ function startRaceInRoom(room: Room): void {
     });
   }
 
-  room.racers = createGridRacers(entries, compiled);
-  room.status = 'countdown';
-  room.countdownMs = 3000;
+  if (room.config.mode === 'open_world') {
+    room.pinnedTrack = OPEN_WORLD_TRACK_DEF;
+    room.compiledTrack = null;
+    room.placedPropBoxes = [];
+    room.racers = createOpenWorldRacers(entries, 'alpine');
+    room.status = 'racing';
+    room.countdownMs = 0;
+  } else {
+    const trackDef = room.pinnedTrack ?? getTrackById(room.config.trackId) ?? STARTER_TRACKS[0];
+    room.pinnedTrack = trackDef;
+    const compiled = compileTrack(trackDef, 240);
+    room.compiledTrack = compiled;
+    const boxes: WorldOBB[] = [];
+    for (const prop of trackDef.placedProps ?? []) {
+      if (prop.solidPhysics === false || !prop.colliders || prop.colliders.length === 0) continue;
+      boxes.push(
+        ...buildWorldOBBs(
+          prop.instanceId,
+          prop.colliders,
+          prop.position,
+          prop.rotation[1],
+          prop.scale,
+        ),
+      );
+    }
+    room.placedPropBoxes = boxes;
+    room.racers = createGridRacers(entries, compiled);
+    room.status = 'countdown';
+    room.countdownMs = 3000;
+  }
+
   room.elapsedMs = 0;
   room.pendingHits = [];
   room.brokenObstacleUntil.clear();
@@ -588,69 +605,102 @@ export async function createTurboDrifterApp(options?: {
             room.countdownMs = 0;
             room.status = 'racing';
           }
-        } else if (room.status === 'racing' && room.compiledTrack) {
+        } else if (
+          room.status === 'racing' &&
+          (room.config.mode === 'open_world' || room.compiledTrack)
+        ) {
           room.elapsedMs += dt * 1000;
           let botCounter = 0;
-
-          for (const racer of room.racers) {
-            let input: RaceInput = { throttle: 0, brake: 0, steer: 0, dash: 0 };
-            if (racer.isBot) {
-              input = computeBotInput(racer, room.racers, room.compiledTrack, botCounter++);
-            } else {
-              const p = room.players.get(racer.id);
-              if (p) {
-                input = p.input;
-                p.inputAck = p.inputSequence;
-                p.input = { ...p.input, dash: 0 };
-              }
-            }
-            stepVehicle(
-              racer,
-              input,
-              room.compiledTrack,
-              dt,
-              room.elapsedMs,
-              room.config.laps,
-              normalizeWeatherPreset(
-                room.config.weather,
-                room.pinnedTrack?.theme ?? 'alpine',
-              ),
-            );
-          }
-
-          const hits = resolveVehicleCollisions(room.racers, now);
-          if (hits.length > 0) room.pendingHits.push(...hits);
-
-          const obsHits = resolveObstacleCollisions(
-            room.racers,
-            room.compiledTrack,
-            room.brokenObstacleUntil,
-            now,
+          const roomWeather = normalizeWeatherPreset(
+            room.config.weather,
+            room.pinnedTrack?.theme ?? 'alpine',
           );
-          if (obsHits.length > 0) room.pendingHits.push(...obsHits);
 
-          if (room.placedPropBoxes.length > 0) {
-            const propHits = resolvePlacedPropCollisions(
+          if (room.config.mode === 'open_world') {
+            for (const racer of room.racers) {
+              let input: RaceInput = { throttle: 0, brake: 0, steer: 0, dash: 0 };
+              if (racer.isBot) {
+                input = computeOpenWorldBotInput(racer, room.racers, botCounter++);
+              } else {
+                const p = room.players.get(racer.id);
+                if (p) {
+                  input = p.input;
+                  p.inputAck = p.inputSequence;
+                  p.input = { ...p.input, dash: 0 };
+                }
+              }
+              stepOpenWorldVehicle(racer, input, dt, room.elapsedMs, roomWeather);
+            }
+
+            const hits = resolveVehicleCollisions(room.racers, now);
+            if (hits.length > 0) room.pendingHits.push(...hits);
+            updateStandings(room.racers);
+
+            const connectedHumans = room.racers.filter((r) => !r.isBot && r.isConnected);
+            if (connectedHumans.length === 0) {
+              room.status = 'finished';
+              room.lastActivityAt = now;
+              broadcastRoom(room);
+              continue;
+            }
+          } else if (room.compiledTrack) {
+            for (const racer of room.racers) {
+              let input: RaceInput = { throttle: 0, brake: 0, steer: 0, dash: 0 };
+              if (racer.isBot) {
+                input = computeBotInput(racer, room.racers, room.compiledTrack, botCounter++);
+              } else {
+                const p = room.players.get(racer.id);
+                if (p) {
+                  input = p.input;
+                  p.inputAck = p.inputSequence;
+                  p.input = { ...p.input, dash: 0 };
+                }
+              }
+              stepVehicle(
+                racer,
+                input,
+                room.compiledTrack,
+                dt,
+                room.elapsedMs,
+                room.config.laps,
+                roomWeather,
+              );
+            }
+
+            const hits = resolveVehicleCollisions(room.racers, now);
+            if (hits.length > 0) room.pendingHits.push(...hits);
+
+            const obsHits = resolveObstacleCollisions(
               room.racers,
-              room.placedPropBoxes,
               room.compiledTrack,
+              room.brokenObstacleUntil,
               now,
             );
-            if (propHits.length > 0) room.pendingHits.push(...propHits);
-          }
+            if (obsHits.length > 0) room.pendingHits.push(...obsHits);
 
-          updateStandings(room.racers);
+            if (room.placedPropBoxes.length > 0) {
+              const propHits = resolvePlacedPropCollisions(
+                room.racers,
+                room.placedPropBoxes,
+                room.compiledTrack,
+                now,
+              );
+              if (propHits.length > 0) room.pendingHits.push(...propHits);
+            }
 
-          const humanRacers = room.racers.filter((r) => !r.isBot);
-          const connectedHumans = humanRacers.filter((r) => r.isConnected);
-          const allHumansFinished =
-            humanRacers.length > 0 &&
-            (connectedHumans.length === 0 || connectedHumans.every((r) => r.finished));
-          if (allHumansFinished) {
-            room.status = 'finished';
-            room.lastActivityAt = now;
-            broadcastRoom(room);
-            continue;
+            updateStandings(room.racers);
+
+            const humanRacers = room.racers.filter((r) => !r.isBot);
+            const connectedHumans = humanRacers.filter((r) => r.isConnected);
+            const allHumansFinished =
+              humanRacers.length > 0 &&
+              (connectedHumans.length === 0 || connectedHumans.every((r) => r.finished));
+            if (allHumansFinished) {
+              room.status = 'finished';
+              room.lastActivityAt = now;
+              broadcastRoom(room);
+              continue;
+            }
           }
         }
 
@@ -826,7 +876,11 @@ export async function createTurboDrifterApp(options?: {
           inputSequence: 0,
           inputAck: 0,
         };
-        const initialTrack = (msg.trackId && getTrackById(msg.trackId)) || STARTER_TRACKS[0];
+        const roomMode = msg.mode === 'open_world' ? 'open_world' : 'circuit';
+        const initialTrack =
+          roomMode === 'open_world'
+            ? OPEN_WORLD_TRACK_DEF
+            : (msg.trackId && getTrackById(msg.trackId)) || STARTER_TRACKS[0];
         const now = Date.now();
         const room: Room = {
           code,
@@ -835,6 +889,7 @@ export async function createTurboDrifterApp(options?: {
           countdownMs: 0,
           elapsedMs: 0,
           config: {
+            mode: roomMode,
             trackId: initialTrack.id,
             trackVersion: initialTrack.version ?? 1,
             trackMapCode: initialTrack.mapCode,
@@ -939,7 +994,22 @@ export async function createTurboDrifterApp(options?: {
         }
         if (room.status !== 'waiting') return;
 
-        if (msg.config.trackId) {
+        if (msg.config.mode === 'open_world' || msg.config.mode === 'circuit') {
+          room.config.mode = msg.config.mode;
+          if (msg.config.mode === 'open_world') {
+            room.config.trackId = OPEN_WORLD_TRACK_ID;
+            room.config.trackVersion = OPEN_WORLD_TRACK_DEF.version ?? 1;
+            room.config.trackMapCode = OPEN_WORLD_TRACK_DEF.mapCode;
+            room.pinnedTrack = OPEN_WORLD_TRACK_DEF;
+          } else if (room.config.trackId === OPEN_WORLD_TRACK_ID) {
+            const fallback = STARTER_TRACKS[0];
+            room.config.trackId = fallback.id;
+            room.config.trackVersion = fallback.version ?? 1;
+            room.config.trackMapCode = fallback.mapCode;
+            room.pinnedTrack = fallback;
+          }
+        }
+        if (msg.config.trackId && msg.config.trackId !== OPEN_WORLD_TRACK_ID) {
           const nextTrack = getTrackById(msg.config.trackId);
           if (!nextTrack) {
             sendTo(ws, {
@@ -979,11 +1049,29 @@ export async function createTurboDrifterApp(options?: {
           sendTo(ws, { type: 'room:error', message: 'Only the room host can trigger a rematch.' });
           return;
         }
-        if (room.status !== 'finished') return;
+        if (room.status !== 'finished' && room.config.mode !== 'open_world') return;
         room.status = 'waiting';
         room.racers = [];
         room.brokenObstacleUntil.clear();
-        room.pinnedTrack = getTrackById(room.config.trackId) ?? room.pinnedTrack;
+        room.pinnedTrack =
+          room.config.mode === 'open_world'
+            ? OPEN_WORLD_TRACK_DEF
+            : getTrackById(room.config.trackId) ?? room.pinnedTrack;
+        broadcastRoom(room);
+      } else if (msg.type === 'openworld:warp') {
+        if (room.config.mode !== 'open_world' || room.status !== 'racing') return;
+        if (!isTrackTheme(msg.zone)) return;
+        const racer = room.racers.find((r) => r.id === playerId);
+        if (racer) {
+          warpRacerToZone(racer, msg.zone, 0);
+          player.input = { throttle: 0, brake: 0, steer: 0, dash: 0 };
+          player.inputAck = player.inputSequence;
+          broadcastRoom(room);
+        }
+      } else if (msg.type === 'openworld:weather') {
+        if (room.config.mode !== 'open_world') return;
+        if (!isWeatherPreset(msg.weather)) return;
+        room.config.weather = normalizeWeatherPreset(msg.weather, 'alpine');
         broadcastRoom(room);
       } else if (msg.type === 'race:input') {
         if (room.status !== 'racing') return;

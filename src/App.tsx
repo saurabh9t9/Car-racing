@@ -55,6 +55,7 @@ import {
   type PerformanceTelemetrySnapshot,
 } from './shared/perfTelemetry';
 import { DEFAULT_CAR_CONFIG } from './shared/physics';
+import { OPEN_WORLD_TRACK_ID } from './shared/openWorld';
 import { STARTER_TRACKS } from './shared/trackMath';
 import type {
   ClientMessage,
@@ -62,6 +63,7 @@ import type {
   RoomSnapshot,
   ServerMessage,
   TrackDefinition,
+  TrackTheme,
   VehicleConfig,
   WeatherPreset,
 } from './shared/types';
@@ -173,6 +175,7 @@ export default function App() {
   const [room, setRoom] = useState<RoomSnapshot | null>(null);
   const [lobbyError, setLobbyError] = useState<string | null>(null);
   const [isOnlineRace, setIsOnlineRace] = useState(false);
+  const [isOpenWorldActive, setIsOpenWorldActive] = useState(false);
 
   // Refs for stable access inside WebSocket & keyboard callbacks
   const screenRef = useRef(screen);
@@ -466,7 +469,10 @@ export default function App() {
           }
 
           // If host changed track to one we don't have locally yet, refresh tracks
-          if (!tracksRef.current.some((t) => t.id === msg.room.config.trackId)) {
+          if (
+            msg.room.config.trackId !== OPEN_WORLD_TRACK_ID &&
+            !tracksRef.current.some((t) => t.id === msg.room.config.trackId)
+          ) {
             fetchTracks();
           }
 
@@ -475,32 +481,63 @@ export default function App() {
             (msg.room.status === 'countdown' || msg.room.status === 'racing') &&
             (!prevRoom || prevRoom.status === 'waiting')
           ) {
+            const roomIsOpenWorld =
+              msg.room.config.mode === 'open_world' ||
+              msg.room.config.trackId === OPEN_WORLD_TRACK_ID;
             const trackDef =
               msg.room.pinnedTrack ??
               tracksRef.current.find((t) => t.id === msg.room.config.trackId) ??
               STARTER_TRACKS[0];
             const roomWeather = normalizeWeatherPreset(msg.room.config.weather, trackDef.theme);
-            setSelectedTrackId(trackDef.id);
+            if (!roomIsOpenWorld) {
+              setSelectedTrackId(trackDef.id);
+            }
             setWeather(roomWeather);
             setIsOnlineRace(true);
+            setIsOpenWorldActive(roomIsOpenWorld);
             setScreen('playing');
-            engineRef.current?.startOnlineRace(
-              msg.room,
-              playerIdRef.current ?? '',
-              trackDef,
-              roomWeather,
-            );
+            if (roomIsOpenWorld) {
+              engineRef.current?.startOnlineOpenWorld(
+                msg.room,
+                playerIdRef.current ?? '',
+                roomWeather,
+              );
+            } else {
+              engineRef.current?.startOnlineRace(
+                msg.room,
+                playerIdRef.current ?? '',
+                trackDef,
+                roomWeather,
+              );
+            }
           } else if (
             (msg.room.status === 'countdown' || msg.room.status === 'racing') &&
             (screenRef.current === 'playing' || screenRef.current === 'paused')
           ) {
+            if (
+              msg.room.config.mode === 'open_world' &&
+              msg.room.config.weather &&
+              msg.room.config.weather !== weatherRef.current
+            ) {
+              setWeather(msg.room.config.weather);
+            }
             engineRef.current?.applyOnlineSnapshot(msg.room);
           } else if (msg.room.status === 'finished') {
             engineRef.current?.applyOnlineSnapshot(msg.room);
             setScreen('gameover');
-          } else if (msg.room.status === 'waiting' && screenRef.current === 'gameover') {
+          } else if (
+            msg.room.status === 'waiting' &&
+            (screenRef.current === 'gameover' ||
+              screenRef.current === 'playing' ||
+              screenRef.current === 'paused')
+          ) {
             setIsOnlineRace(false);
+            setIsOpenWorldActive(false);
             setScreen('lobby');
+            engineRef.current?.loadTrack(
+              tracksRef.current.find((t) => t.id === selectedTrackIdRef.current) ?? STARTER_TRACKS[0],
+              weatherRef.current,
+            );
             engineRef.current?.enterTitleMode(carRef.current);
           }
         }
@@ -522,6 +559,7 @@ export default function App() {
         tracksRef.current.find((t) => t.id === selectedTrackIdRef.current) ??
         STARTER_TRACKS[0];
       setIsOnlineRace(false);
+      setIsOpenWorldActive(false);
       setHudSettingsOpen(false);
       setScreen('playing');
       engineRef.current?.startSoloRace(
@@ -534,6 +572,41 @@ export default function App() {
       );
     },
     [],
+  );
+
+  const startSoloOpenWorld = useCallback(() => {
+    setIsOnlineRace(false);
+    setIsOpenWorldActive(true);
+    setHudSettingsOpen(false);
+    setScreen('playing');
+    engineRef.current?.startSoloOpenWorld(
+      playerNameRef.current,
+      carRef.current,
+      weatherRef.current,
+      5,
+    );
+  }, []);
+
+  const handleWarpOpenWorldZone = useCallback(
+    (zone: TrackTheme) => {
+      engineRef.current?.warpOpenWorldZone(zone);
+      if (isOnlineRace) {
+        sendWs({ type: 'openworld:warp', zone });
+      }
+    },
+    [isOnlineRace, sendWs],
+  );
+
+  const handleChangeOpenWorldWeather = useCallback(
+    (nextWeather: WeatherPreset) => {
+      weatherLockedRef.current = true;
+      setWeather(nextWeather);
+      engineRef.current?.setWeather(nextWeather);
+      if (isOnlineRace) {
+        sendWs({ type: 'openworld:weather', weather: nextWeather });
+      }
+    },
+    [isOnlineRace, sendWs],
   );
 
   // Mount Three.js RaceEngine once inside isolated sibling container (deferred while on a 404 route)
@@ -751,6 +824,7 @@ export default function App() {
       roomRef.current = null;
     }
     setIsOnlineRace(false);
+    setIsOpenWorldActive(false);
     setScreen('title');
     engineRef.current?.loadTrack(selectedTrack, weather);
     engineRef.current?.enterTitleMode(car);
@@ -826,6 +900,10 @@ export default function App() {
           onQuickRace={() => {
             setTitleSettingsOpen(false);
             startSoloRace();
+          }}
+          onOpenWorld={() => {
+            setTitleSettingsOpen(false);
+            startSoloOpenWorld();
           }}
           onOpenMultiplayer={() => {
             setTitleSettingsOpen(false);
@@ -1045,6 +1123,7 @@ export default function App() {
             muted={muted}
             hudSettings={hudSettings}
             settingsOpen={hudSettingsOpen}
+            activeWeather={weather}
             onChangeGraphicsQuality={handleChangeGraphicsQuality}
             onChangeVolume={handleChangeVolume}
             onChangeChannelVolume={handleChangeChannelVolume}
@@ -1058,17 +1137,22 @@ export default function App() {
             }}
             onMobileDash={(dir) => engineRef.current?.triggerMobileDash(dir)}
             onVirtualControl={handleVirtualControl}
+            onWarpZone={handleWarpOpenWorldZone}
+            onChangeOpenWorldWeather={handleChangeOpenWorldWeather}
           />
         )}
 
         {screen === 'paused' && (
           <PauseModal
             isOnline={isOnlineRace}
+            isOpenWorld={isOpenWorldActive}
+            isHost={Boolean(room && playerId && room.hostId === playerId)}
             onResume={() => {
               setScreen('playing');
               engineRef.current?.setPaused(false);
             }}
-            onRestart={() => startSoloRace()}
+            onRestart={() => (isOpenWorldActive ? startSoloOpenWorld() : startSoloRace())}
+            onReturnToLobby={() => sendWs({ type: 'room:rematch' })}
             onExitToTitle={handleExitToTitle}
           />
         )}

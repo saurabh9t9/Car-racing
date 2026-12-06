@@ -22,6 +22,8 @@ export interface VehicleConfig {
 }
 
 export type TrackTheme = 'alpine' | 'sunset' | 'midnight' | 'coastal' | 'sakura';
+export type OpenWorldZoneId = TrackTheme | 'highway';
+export type RoomMode = 'circuit' | 'open_world';
 export type WeatherPreset =
   | 'sunny'
   | 'cloudy'
@@ -230,6 +232,11 @@ export interface RacerState {
   dashDir: -1 | 0 | 1;
   stunTimer: number;     // >0 after getting rammed
   boostTimer: number;    // >0 after hitting a boost pad
+  // Optional 3D open-world vertical & biome telemetry
+  y?: number;
+  vy?: number;
+  distanceKm?: number;
+  currentZone?: OpenWorldZoneId;
   // Race progress
   lap: number;           // 1-based current lap
   checkpoint: number;    // 0, 1, 2, 3 passed in current lap
@@ -258,6 +265,7 @@ export interface HitEvent {
 export type RoomStatus = 'waiting' | 'countdown' | 'racing' | 'finished';
 
 export interface RoomConfig {
+  mode?: RoomMode;
   trackId: string;
   trackVersion?: number;
   trackMapCode?: string;
@@ -281,7 +289,7 @@ export interface RoomSnapshot {
 }
 
 export type ClientMessage =
-  | { type: 'room:create'; name: string; car: VehicleConfig; trackId?: string; weather?: WeatherPreset }
+  | { type: 'room:create'; name: string; car: VehicleConfig; trackId?: string; weather?: WeatherPreset; mode?: RoomMode }
   | { type: 'room:join'; code: string; name: string; car: VehicleConfig }
   | { type: 'room:leave' }
   | { type: 'room:update_car'; name: string; car: VehicleConfig }
@@ -289,6 +297,8 @@ export type ClientMessage =
   | { type: 'room:ready'; ready: boolean }
   | { type: 'room:start' }
   | { type: 'room:rematch' }
+  | { type: 'openworld:warp'; zone: TrackTheme }
+  | { type: 'openworld:weather'; weather: WeatherPreset }
   | { type: 'race:input'; input: RaceInput; sequence: number };
 
 export type ServerMessage =

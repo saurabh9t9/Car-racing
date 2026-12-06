@@ -8,24 +8,36 @@ import { formatRaceTime } from './RaceHud';
 
 interface PauseModalProps {
   isOnline: boolean;
+  isOpenWorld?: boolean;
+  isHost?: boolean;
   onResume: () => void;
   onRestart: () => void;
+  onReturnToLobby?: () => void;
   onExitToTitle: () => void;
 }
 
 export const PauseModal: React.FC<PauseModalProps> = ({
   isOnline,
+  isOpenWorld = false,
+  isHost = false,
   onResume,
   onRestart,
+  onReturnToLobby,
   onExitToTitle,
 }) => {
   return (
     <div className="fixed inset-0 z-30 bg-black/65 flex items-center justify-center p-2.5 sm:p-4">
       <div className="w-full max-w-sm max-h-[calc(100dvh-1.25rem)] overflow-y-auto overscroll-contain rounded-xl glass-panel border border-white/15 p-4 sm:p-6 [@media(max-height:540px)]:p-3.5 space-y-4 sm:space-y-5 [@media(max-height:540px)]:space-y-3">
         <div>
-          <h2 className="font-display text-xl sm:text-2xl font-bold text-white">Race Paused</h2>
+          <h2 className="font-display text-xl sm:text-2xl font-bold text-white">
+            {isOpenWorld ? 'Open World Paused' : 'Race Paused'}
+          </h2>
           <p className="text-xs text-slate-400 mt-1">
-            {isOnline ? 'Online room race continues on server' : 'Simulation paused'}
+            {isOnline
+              ? isOpenWorld
+                ? 'Multiplayer 7×7 km session continues on server'
+                : 'Online room race continues on server'
+              : 'Simulation paused'}
           </p>
         </div>
 
@@ -36,7 +48,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
             className="w-full flex items-center justify-center gap-2 py-2.5 sm:py-3 rounded-lg glass-btn-primary text-[#141414] font-display font-bold text-sm tracking-wide transition-all cursor-pointer active:scale-[0.98]"
           >
             <Play className="w-4 h-4" />
-            <span>Resume Race</span>
+            <span>{isOpenWorld ? 'Resume Free Roam' : 'Resume Race'}</span>
           </button>
 
           {!isOnline && (
@@ -46,7 +58,18 @@ export const PauseModal: React.FC<PauseModalProps> = ({
               className="w-full flex items-center justify-center gap-2 py-2.5 rounded-lg glass-btn-subtle text-white font-semibold text-sm transition-all cursor-pointer active:scale-[0.98]"
             >
               <RotateCcw className="w-4 h-4" />
-              <span>Restart Race</span>
+              <span>{isOpenWorld ? 'Restart Open World' : 'Restart Race'}</span>
+            </button>
+          )}
+
+          {isOnline && isOpenWorld && isHost && onReturnToLobby && (
+            <button
+              type="button"
+              onClick={onReturnToLobby}
+              className="w-full flex items-center justify-center gap-2 py-2.5 rounded-lg glass-btn-subtle text-white font-semibold text-sm transition-all cursor-pointer active:scale-[0.98]"
+            >
+              <RotateCcw className="w-4 h-4" />
+              <span>Return Room to Lobby</span>
             </button>
           )}
 

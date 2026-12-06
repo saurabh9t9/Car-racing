@@ -1194,3 +1194,152 @@ test('404 artwork image_04b257da.png and optimized peak_cliff_mountain_rock GLB 
   assert.equal(fs.existsSync(path.resolve(process.cwd(), 'peak_cliff_mountain_rock.glb')), false);
 });
 
+test('7km x 7km Open World connects all 5 biome maps via 26 scenic routes, water bridges, rivers, oceanfront, and ramps', async () => {
+  const ow = await import('./openWorld');
+
+  assert.equal(ow.OPEN_WORLD_SIZE, 7000);
+  assert.equal(ow.OPEN_WORLD_ZONES.length, 5);
+  assert.equal(ow.OPEN_WORLD_HIGHWAYS.length, 26);
+  assert.ok(ow.OPEN_WORLD_BRIDGES.length >= 4);
+  assert.ok(ow.OPEN_WORLD_RAMPS.length >= 12);
+  assert.equal(ow.OPEN_WORLD_WATER_CHANNELS.length, 2);
+  assert.ok(ow.OPEN_WORLD_WATER_BASINS.length >= 4);
+
+  // Every starter biome must exist cleanly spaced inside the 7km x 7km bounds
+  const zoneIds = new Set(ow.OPEN_WORLD_ZONES.map((z) => z.id));
+  for (const theme of ['alpine', 'sunset', 'midnight', 'coastal', 'sakura'] as const) {
+    assert.equal(zoneIds.has(theme), true, `Missing biome zone: ${theme}`);
+    const pose = ow.getZoneSpawnPose(theme, 0);
+    const surf = ow.sampleOpenWorldSurface(pose.x, pose.z);
+    assert.equal(surf.onRoad, true, `Zone ${theme} spawn pose must lie on paved circuit`);
+    assert.equal(surf.zoneId, theme);
+  }
+
+  // Midpoints of all 26 connecting highways/lanes/avenues must resolve cleanly on road
+  for (const hw of ow.OPEN_WORLD_HIGHWAYS) {
+    const mid = hw.samples[Math.floor(hw.samples.length * 0.5)];
+    const surf = ow.sampleOpenWorldSurface(mid.x, mid.z);
+    assert.equal(surf.onRoad, true, `Route ${hw.spec.id} midpoint must resolve on road`);
+    if (!mid.isBridge) {
+      const groundAtMid = ow.getOpenWorldTerrainHeight(mid.x, mid.z);
+      assert.ok(
+        groundAtMid < mid.y,
+        `Terrain beneath road ${hw.spec.id} must stay below asphalt (${groundAtMid} < ${mid.y})`,
+      );
+    }
+  }
+
+  // Dry inland off-road points should remain safely above OPEN_WORLD_WATER_Y (no accidental inland flooding)
+  for (const [px, pz] of [
+    [200, -1400],
+    [-400, 1200],
+    [950, 950],
+    [1350, -1200],
+    [-1900, 350],
+  ]) {
+    if (!ow.isPointInOceanOrWater(px, pz)) {
+      const h = ow.getRawOpenWorldTerrainHeight(px, pz);
+      assert.ok(h > ow.OPEN_WORLD_WATER_Y + 1.0, `Dry land (${px},${pz}) must stay well above water, got ${h}`);
+    }
+  }
+
+  // Open plains off-road should report onRoad === false and remain safely above water floor
+  const offRoad = ow.sampleOpenWorldSurface(200, -1400);
+  assert.equal(offRoad.onRoad, false);
+  assert.ok(offRoad.y >= ow.OPEN_WORLD_WATER_Y + 0.14);
+
+  // Canyon/Desert sector drives deep sandstorm mix while South/East coasts map to ocean water
+  const canyonZone = ow.OPEN_WORLD_ZONE_MAP.sunset;
+  assert.ok(ow.getDesertSandstormWeight(canyonZone.centerX, canyonZone.centerZ) > 0.85);
+  assert.equal(ow.getDesertSandstormWeight(1400, -1100), 0);
+  assert.equal(ow.isPointInOceanOrWater(3100, 2900), true);
+
+  // Driving on a jump ramp should lift surface elevation and launch car upward at speed
+  const jumpRamp = ow.OPEN_WORLD_RAMPS.find((r) => r.kind === 'jump')!;
+  const rampPeak = ow.sampleOpenWorldSurface(jumpRamp.x + jumpRamp.fx * 3.0, jumpRamp.z + jumpRamp.fz * 3.0);
+  assert.ok(rampPeak.activeRamp?.id === jumpRamp.id);
+  assert.ok(rampPeak.y > jumpRamp.y + 0.5);
+
+  // Minimap radar metadata covers all 5 circuits, 26 scenic routes, ocean coastline & rivers
+  const minimap = ow.getOpenWorldMinimapData();
+  assert.equal(minimap.circuits.length, 5);
+  assert.equal(minimap.highways.length, 26);
+  assert.ok(minimap.coastlinePath.length > 20);
+  assert.equal(minimap.riverPaths.length, 2);
+});
+
+test('stepOpenWorldVehicle drives freely across highways/off-road, launches on ramps, warps, and omits racing clutter', async () => {
+  const ow = await import('./openWorld');
+
+  const [racer] = ow.createOpenWorldRacers(
+    [{ id: 'p1', name: 'Explorer', isBot: false, car: DEFAULT_CAR_CONFIG }],
+    'alpine',
+  );
+  assert.equal(racer.currentZone, 'alpine');
+  const startDist = racer.distanceKm ?? 0;
+
+  for (let i = 0; i < 60; i++) {
+    ow.stepOpenWorldVehicle(
+      racer,
+      { throttle: 1, brake: 0, steer: 0, dash: 0 },
+      1 / 60,
+      i * 16.67,
+      'sunny',
+    );
+  }
+  assert.ok(racer.speed > 15, `Expected Open World vehicle to accelerate cleanly, got ${racer.speed}`);
+  assert.ok((racer.distanceKm ?? 0) > startDist, 'Expected distanceKm odometer to increment');
+
+  // Soft outer 7km boundary should keep vehicles strictly inside [-OPEN_WORLD_PLAYABLE_HALF, +OPEN_WORLD_PLAYABLE_HALF]
+  racer.x = ow.OPEN_WORLD_PLAYABLE_HALF + 20;
+  racer.vx = 40;
+  ow.stepOpenWorldVehicle(racer, { throttle: 0, brake: 0, steer: 0, dash: 0 }, 1 / 60, 2000, 'sunny');
+  assert.ok(racer.x <= ow.OPEN_WORLD_PLAYABLE_HALF);
+
+  // Warping relocates cleanly to Sakura Pass and resets momentum
+  ow.warpRacerToZone(racer, 'sakura', 0);
+  assert.equal(racer.currentZone, 'sakura');
+  assert.equal(racer.speed, 0);
+  const sakuraPose = ow.getZoneSpawnPose('sakura', 0);
+  assert.ok(Math.hypot(racer.x - sakuraPose.x, racer.z - sakuraPose.z) < 0.01);
+
+  // Strictly curated high-detail GLBs only in Open World manifest & no race clutter props in Open World builder
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const envSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/game/envAssets.ts'), 'utf8');
+  const owMatch = envSrc.match(/OPEN_WORLD_ENV_MODEL_IDS[\s\S]*?=\s*\[([\s\S]*?)\];/);
+  assert.ok(owMatch, 'Expected OPEN_WORLD_ENV_MODEL_IDS in src/game/envAssets.ts');
+  const listText = owMatch[1];
+  for (const banned of [
+    'pine_tall_a',
+    'pine_round',
+    'rock_large',
+    'canyon_rock',
+    'cactus_tall',
+    'env_lowpoly_tree',
+    'env_stylized_rocks',
+    'env_dry_tree',
+    'barrier_red',
+    'pylon',
+  ]) {
+    assert.equal(listText.includes(`'${banned}'`), false, `Low-poly GLB '${banned}' must not be in Open World`);
+  }
+
+  const builderSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/game/openWorldBuilder.ts'), 'utf8');
+  for (const raceProp of [
+    'race_drag_start_and_finish_line',
+    'pits_garage',
+    'banner_tower',
+    'billboard',
+    'flag_checkers',
+  ]) {
+    assert.equal(builderSrc.includes(`'${raceProp}'`), false, `Open World builder must not spawn '${raceProp}'`);
+  }
+
+  const hudSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/RaceHud.tsx'), 'utf8');
+  assert.ok(hudSrc.includes('!hud.isOpenWorld'), 'RaceHud should hide TIME counter in Open World');
+  assert.ok(hudSrc.includes('btn-openworld-weather'), 'RaceHud should expose live Weather Control button');
+});
+
+
+

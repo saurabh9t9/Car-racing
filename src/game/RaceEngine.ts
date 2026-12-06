@@ -22,13 +22,25 @@ import {
   sampleTrackSurfaceElevation,
   STARTER_TRACKS,
 } from '../shared/trackMath';
+import {
+  computeOpenWorldBotInput,
+  createOpenWorldRacers,
+  getDesertSandstormWeight,
+  getOpenWorldSlopePitch,
+  OPEN_WORLD_TRACK_DEF,
+  sampleOpenWorldSurface,
+  stepOpenWorldVehicle,
+  warpRacerToZone,
+} from '../shared/openWorld';
 import type {
   CompiledTrack,
   HitEvent,
+  OpenWorldZoneId,
   RaceInput,
   RacerState,
   RoomSnapshot,
   TrackDefinition,
+  TrackTheme,
   VehicleConfig,
   WeatherPreset,
   WorldOBB,
@@ -70,9 +82,12 @@ import {
 import {
   getGaragePaddockTexture,
   isEnvironmentPreloaded,
+  isOpenWorldAssetsPreloaded,
   preloadEnvironmentAssets,
+  preloadOpenWorldAssets,
   warmUpEnvTextures,
 } from './envAssets';
+import { buildOpenWorldScene } from './openWorldBuilder';
 import { buildTrackScene, type BuiltTrackScene } from './trackBuilder';
 import { WeatherController } from './WeatherController';
 import { type PerformanceTelemetrySnapshot } from '../shared/perfTelemetry';
@@ -96,6 +111,10 @@ export interface HudTelemetry {
   racersMinimap: Array<{ id: string; x: number; z: number; isLocal: boolean; color: string }>;
   standings: RacerState[];
   recentRamBanner: string | null;
+  isOpenWorld?: boolean;
+  activeZone?: OpenWorldZoneId;
+  distanceKm?: number;
+  localHeading?: number;
 }
 
 const BOT_NAMES = ['Vortex', 'Kestrel', 'Apex-9', 'Drifter', 'Torque'];
@@ -173,6 +192,7 @@ export class RaceEngine {
 
   // Race state (solo or online interpolated)
   private isOnline = false;
+  private isOpenWorld = false;
   private localId = 'player';
   private totalLaps = 3;
   private localRacers: RacerState[] = [];
@@ -662,10 +682,19 @@ for (let y = 4; y < 320; y += step) {
     this.garageGroup.add(frontFillLight);
   }
 
+  private resolveOpenWorldAtmosphereTheme(): TrackTheme {
+    const focus = this.localRacers.find((r) => r.id === this.localId) ?? this.localRacers[0];
+    const z = focus?.currentZone;
+    return z && z !== 'highway' ? z : 'alpine';
+  }
+
   public setWeather(weather: WeatherPreset): void {
-    if (this.currentWeather === weather && this.builtTrack) return;
+    if (this.currentWeather === weather && this.builtTrack && !this.isOpenWorld) return;
     this.currentWeather = weather;
-    this.weatherController.setWeather(this.currentTrackDef.theme, weather);
+    const theme = this.isOpenWorld
+      ? this.resolveOpenWorldAtmosphereTheme()
+      : this.currentTrackDef.theme;
+    this.weatherController.setWeather(theme, weather);
     if (this.mode !== 'garage') {
       soundEngine.setWeatherAmbience(
         this.currentWeather,
@@ -675,6 +704,11 @@ for (let y = 4; y < 320; y += step) {
   }
 
   public loadTrack(trackDef: TrackDefinition, weather?: WeatherPreset): void {
+    this.isOpenWorld = false;
+    if (this.camera.far !== 1500) {
+      this.camera.far = 1500;
+      this.camera.updateProjectionMatrix();
+    }
     this.currentTrackDef = trackDef;
     if (weather) this.currentWeather = weather;
     this.compiledTrack = compileTrack(trackDef, 240);
@@ -695,6 +729,31 @@ for (let y = 4; y < 320; y += step) {
     }
   }
 
+  public loadOpenWorldScene(weather?: WeatherPreset): void {
+    this.isOpenWorld = true;
+    if (this.camera.far !== 3000) {
+      this.camera.far = 3000;
+      this.camera.updateProjectionMatrix();
+    }
+    this.currentTrackDef = OPEN_WORLD_TRACK_DEF;
+    if (weather) this.currentWeather = weather;
+    this.placedPropBoxes = [];
+
+    const loadToken = ++this.trackLoadToken;
+    const alreadyReady = isOpenWorldAssetsPreloaded();
+    this.rebuildTrackScene();
+
+    if (!alreadyReady) {
+      this.onModelLoadingChange?.(true);
+      void preloadOpenWorldAssets().then(() => {
+        if (this.disposed || loadToken !== this.trackLoadToken || !this.isOpenWorld) return;
+        warmUpEnvTextures(this.renderer);
+        this.rebuildTrackScene();
+        this.onModelLoadingChange?.(false);
+      });
+    }
+  }
+
   private rebuildTrackScene(): void {
     if (this.builtTrack) {
       this.scene.remove(this.builtTrack.group);
@@ -707,13 +766,15 @@ for (let y = 4; y < 320; y += step) {
       this.getResolvedGraphicsProfile(),
       this.isSoftwareGl,
     );
-    this.builtTrack = buildTrackScene(
-      this.compiledTrack,
-      maxAniso,
-      this.currentWeather,
-      this.isSoftwareGl,
-      initialWaterMode,
-    );
+    this.builtTrack = this.isOpenWorld
+      ? buildOpenWorldScene(maxAniso, this.currentWeather, this.isSoftwareGl, initialWaterMode)
+      : buildTrackScene(
+          this.compiledTrack,
+          maxAniso,
+          this.currentWeather,
+          this.isSoftwareGl,
+          initialWaterMode,
+        );
     this.scene.add(this.builtTrack.group);
     this.weatherController.attachTrack(this.builtTrack.weatherBindings);
 
@@ -1393,6 +1454,139 @@ for (let y = 4; y < 320; y += step) {
     soundEngine.startEngine();
   }
 
+  public startSoloOpenWorld(
+    playerName: string,
+    playerCar: VehicleConfig,
+    weather?: WeatherPreset,
+    aiCount = 5,
+  ): void {
+    setBackgroundStreamingPaused(true);
+    this.stopGarageThumbnailGeneration();
+    this.mode = 'race';
+    this.paused = false;
+    this.isOnline = false;
+    this.isOpenWorld = true;
+    this.localId = 'player';
+    this.onlineInputSequence = 0;
+    this.pendingOnlineInputs = [];
+    this.onlineVisualCorrection = { x: 0, z: 0, heading: 0 };
+    this.totalLaps = 1;
+    this.garageGroup.visible = false;
+    this.loadOpenWorldScene(weather);
+    if (this.builtTrack) this.builtTrack.group.visible = true;
+
+    this.clearRaceCars();
+    this.onlineTargetRacers.clear();
+    this.seenHitIds.clear();
+    this.brokenObstacleUntil.clear();
+    this.keysHeld.clear();
+    this.bufferedDash = 0;
+
+    const entries = [
+      { id: 'player', name: playerName || 'You', isBot: false, car: playerCar },
+    ];
+    for (let i = 0; i < aiCount; i++) {
+      entries.push({
+        id: `bot-${i + 1}`,
+        name: `${BOT_NAMES[i % BOT_NAMES.length]} (AI)`,
+        isBot: true,
+        car: this.pickBotCar(i, playerCar.modelId),
+      });
+    }
+
+    this.localRacers = createOpenWorldRacers(entries, 'alpine');
+    for (const r of this.localRacers) {
+      const rig = buildCarRig(r.car);
+      this.scene.add(rig.root);
+      this.carRigs.set(r.id, rig);
+      this.attachCarModelAsync(rig, r.car, r.id === this.localId);
+    }
+
+    this.raceStatus = 'racing';
+    this.countdownMs = 0;
+    this.lastCountdownBeep = 0;
+    this.elapsedMs = 0;
+    this.hitstopTimer = 0;
+    this.trauma = 0;
+    this.recentRamBanner = '7×7 KM OPEN WORLD · FREE ROAM';
+    this.ramBannerTimer = 2.6;
+    this.snapCameraBehindLocal();
+    this.updateTrackLodImmediate();
+    this.syncWeatherAndRender(0.016, performance.now());
+    soundEngine.startEngine();
+  }
+
+  public startOnlineOpenWorld(
+    snapshot: RoomSnapshot,
+    playerId: string,
+    weather?: WeatherPreset,
+  ): void {
+    setBackgroundStreamingPaused(true);
+    this.stopGarageThumbnailGeneration();
+    this.mode = 'race';
+    this.paused = false;
+    this.isOnline = true;
+    this.isOpenWorld = true;
+    this.localId = playerId;
+    this.onlineInputSequence = 0;
+    this.pendingOnlineInputs = [];
+    this.onlineVisualCorrection = { x: 0, z: 0, heading: 0 };
+    this.totalLaps = 1;
+    this.garageGroup.visible = false;
+    this.loadOpenWorldScene(weather ?? snapshot.config.weather);
+    if (this.builtTrack) this.builtTrack.group.visible = true;
+
+    this.clearRaceCars();
+    this.onlineTargetRacers.clear();
+    this.seenHitIds.clear();
+    this.brokenObstacleUntil.clear();
+    this.keysHeld.clear();
+    this.bufferedDash = 0;
+    this.lastCountdownBeep = 4;
+    this.recentRamBanner = '7×7 KM OPEN WORLD · MULTIPLAYER';
+    this.ramBannerTimer = 2.4;
+
+    this.localRacers = snapshot.racers.map((r) => ({ ...r }));
+    for (const r of this.localRacers) {
+      this.onlineTargetRacers.set(r.id, { ...r });
+      const rig = buildCarRig(r.car);
+      this.scene.add(rig.root);
+      this.carRigs.set(r.id, rig);
+      this.attachCarModelAsync(rig, r.car, r.id === this.localId);
+    }
+
+    this.raceStatus = snapshot.status === 'racing' ? 'racing' : snapshot.status === 'finished' ? 'finished' : 'countdown';
+    this.elapsedMs = snapshot.elapsedMs;
+    this.snapCameraBehindLocal();
+    this.updateTrackLodImmediate();
+    this.syncWeatherAndRender(0.016, performance.now());
+    soundEngine.startEngine();
+  }
+
+  public warpOpenWorldZone(zone: TrackTheme): void {
+    if (!this.isOpenWorld || this.mode !== 'race') return;
+    if (this.isOnline) {
+      this.pendingOnlineInputs = [];
+      this.onlineVisualCorrection = { x: 0, z: 0, heading: 0 };
+      const local = this.localRacers.find((r) => r.id === this.localId);
+      if (local) {
+        warpRacerToZone(local, zone, 0);
+        this.snapCameraBehindLocal();
+        this.updateTrackLodImmediate();
+      }
+      return;
+    }
+    const local = this.localRacers.find((r) => r.id === this.localId);
+    if (local) {
+      warpRacerToZone(local, zone, 0);
+      this.recentRamBanner = `WARPED TO ${zone.toUpperCase()} ZONE`;
+      this.ramBannerTimer = 1.6;
+      this.snapCameraBehindLocal();
+      this.updateTrackLodImmediate();
+      this.emitHud(0);
+    }
+  }
+
   public applyOnlineSnapshot(snapshot: RoomSnapshot): void {
     if (!this.isOnline || this.mode !== 'race') return;
 
@@ -1411,6 +1605,13 @@ for (let y = 4; y < 320; y += step) {
     }
     if (prevStatus === 'countdown' && this.raceStatus === 'racing') {
       soundEngine.playCountdown(true);
+    }
+    if (
+      this.isOpenWorld &&
+      snapshot.config.weather &&
+      snapshot.config.weather !== this.currentWeather
+    ) {
+      this.setWeather(snapshot.config.weather);
     }
 
     for (const remote of snapshot.racers) {
@@ -1431,20 +1632,44 @@ for (let y = 4; y < 320; y += step) {
           soundEngine.playLap(true);
         }
         if (remote.id === this.localId) {
-          const ack = snapshot.inputAcks?.[this.localId] ?? this.onlineInputSequence;
-          const reconciliation = reconcileRacerFromServer(
-            localCopy,
-            remote,
-            ack,
-            this.raceStatus === 'racing' ? this.pendingOnlineInputs : [],
-            this.compiledTrack,
-            snapshot.elapsedMs,
-            this.totalLaps,
-            this.onlineVisualCorrection,
-          );
-          this.pendingOnlineInputs = reconciliation.pendingInputs;
-          this.elapsedMs = reconciliation.elapsedMs;
-          this.onlineVisualCorrection = reconciliation.visualCorrection;
+          if (this.isOpenWorld) {
+            const ack = snapshot.inputAcks?.[this.localId] ?? this.onlineInputSequence;
+            const unacked = this.pendingOnlineInputs.filter((f) => f.sequence > ack);
+            const renderedX = localCopy.x + this.onlineVisualCorrection.x;
+            const renderedZ = localCopy.z + this.onlineVisualCorrection.z;
+            const renderedHeading = localCopy.heading + this.onlineVisualCorrection.heading;
+            Object.assign(localCopy, remote);
+            let replayMs = snapshot.elapsedMs;
+            if (this.raceStatus === 'racing') {
+              for (const frame of unacked) {
+                replayMs += frame.dt * 1000;
+                stepOpenWorldVehicle(localCopy, frame.input, frame.dt, replayMs, this.currentWeather);
+              }
+            }
+            const hDelta = renderedHeading - localCopy.heading;
+            this.pendingOnlineInputs = unacked;
+            this.elapsedMs = replayMs;
+            this.onlineVisualCorrection = {
+              x: renderedX - localCopy.x,
+              z: renderedZ - localCopy.z,
+              heading: Math.atan2(Math.sin(hDelta), Math.cos(hDelta)),
+            };
+          } else {
+            const ack = snapshot.inputAcks?.[this.localId] ?? this.onlineInputSequence;
+            const reconciliation = reconcileRacerFromServer(
+              localCopy,
+              remote,
+              ack,
+              this.raceStatus === 'racing' ? this.pendingOnlineInputs : [],
+              this.compiledTrack,
+              snapshot.elapsedMs,
+              this.totalLaps,
+              this.onlineVisualCorrection,
+            );
+            this.pendingOnlineInputs = reconciliation.pendingInputs;
+            this.elapsedMs = reconciliation.elapsedMs;
+            this.onlineVisualCorrection = reconciliation.visualCorrection;
+          }
         } else {
           localCopy.lap = remote.lap;
           localCopy.position = remote.position;
@@ -1458,6 +1683,10 @@ for (let y = 4; y < 320; y += step) {
           localCopy.boostTimer = remote.boostTimer;
           localCopy.stunTimer = remote.stunTimer;
           localCopy.speed = remote.speed;
+          localCopy.distanceKm = remote.distanceKm;
+          localCopy.currentZone = remote.currentZone;
+          localCopy.y = remote.y;
+          localCopy.vy = remote.vy;
         }
       }
     }
@@ -1544,21 +1773,28 @@ for (let y = 4; y < 320; y += step) {
     this.virtualInput.steerRight = false;
   }
 
+  private getSurfaceElevation(x: number, z: number, trackT?: number): number {
+    return this.isOpenWorld
+      ? sampleOpenWorldSurface(x, z).y
+      : sampleTrackSurfaceElevation(x, z, this.compiledTrack, trackT);
+  }
+
   private snapCameraBehindLocal(): void {
     this.syncVisualCarRigs(0.016);
     const target = this.localRacers.find((r) => r.id === this.localId) ?? this.localRacers[0];
     if (!target) return;
     const fwdX = Math.sin(target.heading);
     const fwdZ = Math.cos(target.heading);
-    const surfaceY = sampleTrackSurfaceElevation(target.x, target.z, this.compiledTrack, target.trackT);
+    const groundY = this.getSurfaceElevation(target.x, target.z, target.trackT);
+    const surfaceY = this.isOpenWorld ? Math.max(groundY, target.y ?? groundY) : groundY;
     const framing = computeChaseCameraFraming(this.camera.aspect, 0, false);
     const camX = target.x - fwdX * framing.chaseDist;
     const camZ = target.z - fwdZ * framing.chaseDist;
-    const camSurfaceY = sampleTrackSurfaceElevation(camX, camZ, this.compiledTrack, target.trackT);
+    const camSurfaceY = this.getSurfaceElevation(camX, camZ, target.trackT);
     const camY = Math.max(surfaceY + framing.chaseHeight, camSurfaceY + framing.minGroundClearance);
     const lookX = target.x + fwdX * framing.lookAheadDist;
     const lookZ = target.z + fwdZ * framing.lookAheadDist;
-    const aheadSurfaceY = sampleTrackSurfaceElevation(lookX, lookZ, this.compiledTrack, target.trackT);
+    const aheadSurfaceY = this.getSurfaceElevation(lookX, lookZ, target.trackT);
     const lookY = surfaceY * 0.6 + aheadSurfaceY * 0.4 + framing.lookHeight;
 
     this.camPos.set(camX, camY, camZ);
@@ -1797,15 +2033,24 @@ for (let y = 4; y < 320; y += step) {
       const rx = racer.x + (correction?.x ?? 0);
       const rz = racer.z + (correction?.z ?? 0);
       const heading = racer.heading + (correction?.heading ?? 0);
-      const surfaceY = sampleTrackSurfaceElevation(rx, rz, this.compiledTrack, racer.trackT);
+      const groundY = this.getSurfaceElevation(rx, rz, racer.trackT);
+      const surfaceY = this.isOpenWorld ? Math.max(groundY, racer.y ?? groundY) : groundY;
       rig.root.position.set(rx, surfaceY, rz);
       rig.root.rotation.y = heading;
 
-      // Dynamic body roll on steering/dash & longitudinal hill pitch
+      // Dynamic body roll on steering/dash & longitudinal hill/jump pitch
       const dashTilt = racer.dashTimer > 0 ? racer.dashDir * -0.22 : 0;
       const turnTilt = racer.steerAngle * Math.min(1, Math.abs(racer.speed) / 35) * 0.08;
       rig.bodyGroup.rotation.z += (dashTilt + turnTilt - rig.bodyGroup.rotation.z) * Math.min(1, 14 * dt);
-      const targetPitch = getTrackSlopePitch(rx, rz, heading, this.compiledTrack, racer.trackT);
+      let targetPitch = 0;
+      if (this.isOpenWorld) {
+        targetPitch =
+          surfaceY > groundY + 0.35
+            ? -Math.atan2(racer.vy ?? 0, Math.max(18, Math.abs(racer.speed))) * 0.65
+            : getOpenWorldSlopePitch(rx, rz, heading);
+      } else {
+        targetPitch = getTrackSlopePitch(rx, rz, heading, this.compiledTrack, racer.trackT);
+      }
       rig.bodyGroup.rotation.x += (targetPitch - rig.bodyGroup.rotation.x) * Math.min(1, 14 * dt);
 
       // Front wheel steering & tire rotation (skip on distant LOD2 silhouettes)
@@ -1831,9 +2076,17 @@ for (let y = 4; y < 320; y += step) {
 
   private syncWeatherAndRender(dt: number, nowMs: number): void {
     const focus = this.localRacers.find((r) => r.id === this.localId) ?? this.localRacers[0];
+    let desertStormMix = 0;
+    let activeBiome: TrackTheme | undefined;
     if (focus && this.mode !== 'garage') {
-      const py = sampleTrackSurfaceElevation(focus.x, focus.z, this.compiledTrack, focus.trackT);
+      const py = this.isOpenWorld
+        ? (focus.y ?? this.getSurfaceElevation(focus.x, focus.z))
+        : this.getSurfaceElevation(focus.x, focus.z, focus.trackT);
       _v3C.set(focus.x, py, focus.z);
+      if (this.isOpenWorld) {
+        desertStormMix = getDesertSandstormWeight(focus.x, focus.z);
+        activeBiome = this.resolveOpenWorldAtmosphereTheme();
+      }
     } else {
       _v3C.set(0, 0, 0);
     }
@@ -1844,6 +2097,8 @@ for (let y = 4; y < 320; y += step) {
       isGarage: this.mode === 'garage',
       cameraPos: this.camera.position,
       playerPos: _v3C,
+      desertStormMix,
+      activeBiome,
     });
 
     if (!this.weatherController.render(dt, this.mode === 'garage')) {
@@ -1974,9 +2229,15 @@ for (let y = 4; y < 320; y += step) {
           this.elapsedMs += dt * 1000;
           const local = this.localRacers.find((r) => r.id === this.localId);
           if (local) {
-            const result = stepVehicle(local, input, this.compiledTrack, dt, this.elapsedMs, this.totalLaps, this.currentWeather);
-            if (result.dashed) soundEngine.playDash();
-            if (result.boosted) soundEngine.playBoost();
+            if (this.isOpenWorld) {
+              const result = stepOpenWorldVehicle(local, input, dt, this.elapsedMs, this.currentWeather);
+              if (result.dashed) soundEngine.playDash();
+              if (result.boosted) soundEngine.playBoost();
+            } else {
+              const result = stepVehicle(local, input, this.compiledTrack, dt, this.elapsedMs, this.totalLaps, this.currentWeather);
+              if (result.dashed) soundEngine.playDash();
+              if (result.boosted) soundEngine.playBoost();
+            }
           }
         }
 
@@ -1987,6 +2248,9 @@ for (let y = 4; y < 320; y += step) {
           if (!target) continue;
           r.x += (target.x - r.x) * interpAlpha;
           r.z += (target.z - r.z) * interpAlpha;
+          if (this.isOpenWorld && target.y !== undefined) {
+            r.y = (r.y ?? target.y) + (target.y - (r.y ?? target.y)) * interpAlpha;
+          }
           let dh = target.heading - r.heading;
           while (dh > Math.PI) dh -= Math.PI * 2;
           while (dh < -Math.PI) dh += Math.PI * 2;
@@ -2010,58 +2274,78 @@ for (let y = 4; y < 320; y += step) {
           this.elapsedMs += dt * 1000;
           const playerInput = this.sampleLocalInput();
           let botIdx = 0;
-          for (const r of this.localRacers) {
-            const inp = r.isBot
-              ? computeBotInput(r, this.localRacers, this.compiledTrack, botIdx++)
-              : playerInput;
-            const res = stepVehicle(r, inp, this.compiledTrack, dt, this.elapsedMs, this.totalLaps, this.currentWeather);
-            if (r.id === this.localId) {
-              if (res.dashed) soundEngine.playDash();
-              if (res.boosted) soundEngine.playBoost();
-              if (res.lapCompleted) soundEngine.playLap(r.finished);
+
+          if (this.isOpenWorld) {
+            for (const r of this.localRacers) {
+              const inp = r.isBot
+                ? computeOpenWorldBotInput(r, this.localRacers, botIdx++)
+                : playerInput;
+              const res = stepOpenWorldVehicle(r, inp, dt, this.elapsedMs, this.currentWeather);
+              if (r.id === this.localId) {
+                if (res.dashed) soundEngine.playDash();
+                if (res.boosted) soundEngine.playBoost();
+              }
             }
-          }
 
-          const hits = resolveVehicleCollisions(this.localRacers, now);
-          for (const h of hits) {
-            this.triggerHitEffects(h);
-          }
-
-          const obsHits = resolveObstacleCollisions(
-            this.localRacers,
-            this.compiledTrack,
-            this.brokenObstacleUntil,
-            now,
-          );
-          for (const h of obsHits) {
-            this.triggerHitEffects(h);
-          }
-
-          if (this.placedPropBoxes.length > 0) {
-            const propHits = resolvePlacedPropCollisions(
-              this.localRacers,
-              this.placedPropBoxes,
-              this.compiledTrack,
-              now,
-            );
-            for (const h of propHits) {
+            const hits = resolveVehicleCollisions(this.localRacers, now);
+            for (const h of hits) {
               this.triggerHitEffects(h);
             }
-          }
-
-          if (this.builtTrack) {
-            for (const [obsId, mesh] of this.builtTrack.obstacleMeshes.entries()) {
-              const until = this.brokenObstacleUntil.get(obsId) ?? 0;
-              mesh.visible = now >= until;
+            updateStandings(this.localRacers);
+          } else {
+            for (const r of this.localRacers) {
+              const inp = r.isBot
+                ? computeBotInput(r, this.localRacers, this.compiledTrack, botIdx++)
+                : playerInput;
+              const res = stepVehicle(r, inp, this.compiledTrack, dt, this.elapsedMs, this.totalLaps, this.currentWeather);
+              if (r.id === this.localId) {
+                if (res.dashed) soundEngine.playDash();
+                if (res.boosted) soundEngine.playBoost();
+                if (res.lapCompleted) soundEngine.playLap(r.finished);
+              }
             }
-          }
 
-          updateStandings(this.localRacers);
+            const hits = resolveVehicleCollisions(this.localRacers, now);
+            for (const h of hits) {
+              this.triggerHitEffects(h);
+            }
 
-          const local = this.localRacers.find((r) => r.id === this.localId);
-          if (local?.finished) {
-            this.raceStatus = 'finished';
-            soundEngine.stopEngine();
+            const obsHits = resolveObstacleCollisions(
+              this.localRacers,
+              this.compiledTrack,
+              this.brokenObstacleUntil,
+              now,
+            );
+            for (const h of obsHits) {
+              this.triggerHitEffects(h);
+            }
+
+            if (this.placedPropBoxes.length > 0) {
+              const propHits = resolvePlacedPropCollisions(
+                this.localRacers,
+                this.placedPropBoxes,
+                this.compiledTrack,
+                now,
+              );
+              for (const h of propHits) {
+                this.triggerHitEffects(h);
+              }
+            }
+
+            if (this.builtTrack) {
+              for (const [obsId, mesh] of this.builtTrack.obstacleMeshes.entries()) {
+                const until = this.brokenObstacleUntil.get(obsId) ?? 0;
+                mesh.visible = now >= until;
+              }
+            }
+
+            updateStandings(this.localRacers);
+
+            const local = this.localRacers.find((r) => r.id === this.localId);
+            if (local?.finished) {
+              this.raceStatus = 'finished';
+              soundEngine.stopEngine();
+            }
           }
         }
       }
@@ -2086,7 +2370,8 @@ for (let y = 4; y < 320; y += step) {
       const localHeading = local.heading + (correction?.heading ?? 0);
       const fwdX = Math.sin(localHeading);
       const fwdZ = Math.cos(localHeading);
-      const localSurfaceY = sampleTrackSurfaceElevation(localX, localZ, this.compiledTrack, local.trackT);
+      const groundY = this.getSurfaceElevation(localX, localZ, local.trackT);
+      const localSurfaceY = this.isOpenWorld ? Math.max(groundY, local.y ?? groundY) : groundY;
       const speedRatio = Math.max(0, local.speed) / 60;
       const framing = computeChaseCameraFraming(
         this.camera.aspect,
@@ -2095,24 +2380,14 @@ for (let y = 4; y < 320; y += step) {
       );
       const desiredX = localX - fwdX * framing.chaseDist;
       const desiredZ = localZ - fwdZ * framing.chaseDist;
-      const camSurfaceY = sampleTrackSurfaceElevation(
-        desiredX,
-        desiredZ,
-        this.compiledTrack,
-        local.trackT,
-      );
+      const camSurfaceY = this.getSurfaceElevation(desiredX, desiredZ, local.trackT);
       const desiredY = Math.max(
         localSurfaceY + framing.chaseHeight,
         camSurfaceY + framing.minGroundClearance,
       );
       const lookX = localX + fwdX * framing.lookAheadDist;
       const lookZ = localZ + fwdZ * framing.lookAheadDist;
-      const aheadSurfaceY = sampleTrackSurfaceElevation(
-        lookX,
-        lookZ,
-        this.compiledTrack,
-        local.trackT,
-      );
+      const aheadSurfaceY = this.getSurfaceElevation(lookX, lookZ, local.trackT);
       const targetLookY = localSurfaceY * 0.6 + aheadSurfaceY * 0.4 + framing.lookHeight;
 
       const camDamp = 1 - Math.exp(-12.5 * dt);
@@ -2176,6 +2451,10 @@ for (let y = 4; y < 320; y += step) {
       })),
       standings: [...this.localRacers].sort((a, b) => a.position - b.position),
       recentRamBanner: this.recentRamBanner,
+      isOpenWorld: this.isOpenWorld,
+      activeZone: local.currentZone,
+      distanceKm: local.distanceKm ?? 0,
+      localHeading: local.heading,
     });
   }
 

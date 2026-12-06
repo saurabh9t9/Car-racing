@@ -252,6 +252,49 @@ const TERRAIN_TEXTURE_BY_THEME: Record<TrackTheme, { key: keyof typeof TEX_URLS;
   sakura: { key: 'sakuraTerrain', repeatX: 100, repeatY: 100 },
 };
 
+export const OPEN_WORLD_ENV_MODEL_IDS: readonly EnvModelId[] = [
+  'light_post',
+  'skyscraper_a',
+  'skyscraper_b',
+  'skyscraper_c',
+  'building_a',
+  'env_spruce_trees',
+  'env_palm_tree',
+  'env_peak_cliff_mountain_rock',
+  'santa_cruz_ridgeline',
+  'sierra_granite_boulder_a',
+  'sierra_granite_boulder_b',
+  'tree_coast_live_oak',
+  'tree_coast_redwood',
+  'shrub_coastal_cluster',
+  'shrub_manicured_hedge',
+  'ornamental_grass_plume',
+  'bay_view_canopy_pavilion',
+  'gradient_canopy_building',
+  'campus_office_pavilion',
+  'campus_office_pavilion_v6',
+  'shoreline_amphitheatre',
+  'campus_bridge',
+  'campus_jump_ramp',
+  'campus_landing_ramp',
+  'campus_planter_box',
+  'courtyard_berm',
+  'courtyard_landscape_berm',
+  'pink_flamingo',
+  'pinwheel',
+  'campus_snack_cart',
+  'campus_cafe_set',
+  'campus_market_umbrella',
+  'sakura_statue',
+  'sakura_cherry_trees',
+  'sakura_chinese_architecture',
+  'sakura_fantasy_architecture',
+  'sakura_chinese_hall',
+  'sakura_japanese_temple',
+  'sakura_lamp_pagoda',
+  'sakura_drum',
+];
+
 function getEnvGltfLoader(): GLTFLoader {
   if (!envLoader) {
     const loader = new GLTFLoader();
@@ -561,8 +604,11 @@ function normalizeEnvModel(
   const inner = sceneRoot;
 
   if (spec.id === 'race_drag_start_and_finish_line') {
-  inner.rotation.y = Math.PI / 2;
-}
+    inner.rotation.y = Math.PI / 2;
+  } else if (spec.id === 'campus_jump_ramp') {
+    // Source GLB has high lip at -Z and entry base at +Z; rotate 180° so +Z is the forward launch lip
+    inner.rotation.y = Math.PI;
+  }
 
   inner.traverse((obj) => {
     if ((obj as THREE.Mesh).isMesh) {
@@ -928,6 +974,62 @@ export async function preloadEnvironmentAssets(
 
   envPreloadPromises.set(theme, promise);
   return promise;
+}
+
+let openWorldPreloadPromise: Promise<void> | null = null;
+let openWorldPreloaded = false;
+
+function getOpenWorldModelSpecs(): EnvModelSpec[] {
+  const ids = new Set<EnvModelId>(OPEN_WORLD_ENV_MODEL_IDS);
+  return ENV_MODEL_SPECS.filter((spec) => ids.has(spec.id));
+}
+
+export function getOpenWorldPreloadStepCount(): number {
+  return 7 + getOpenWorldModelSpecs().length;
+}
+
+export function isOpenWorldAssetsPreloaded(): boolean {
+  return openWorldPreloaded;
+}
+
+export async function preloadOpenWorldAssets(onStep?: () => void): Promise<void> {
+  if (openWorldPreloaded) return;
+  if (openWorldPreloadPromise) return openWorldPreloadPromise;
+
+  openWorldPreloadPromise = (async () => {
+    const textureTasks: Promise<unknown>[] = [
+      loadTextureCached('alpineTerrain', TEX_URLS.alpineTerrain, 100, 105).then(() => onStep?.()),
+      loadTextureCached('sunsetTerrain', TEX_URLS.sunsetTerrain, 105, 105).then(() => onStep?.()),
+      loadTextureCached('midnightTerrain', TEX_URLS.midnightTerrain, 115, 115).then(() => onStep?.()),
+      loadTextureCached('coastalTerrain', TEX_URLS.coastalTerrain, 105, 105).then(() => onStep?.()),
+      loadTextureCached('sakuraTerrain', TEX_URLS.sakuraTerrain, 100, 100).then(() => onStep?.()),
+      loadTextureCached('asphalt', TEX_URLS.asphalt, 2, 1).then(() => onStep?.()),
+      loadTextureCached('concrete', TEX_URLS.concrete, 2, 1).then(() => onStep?.()),
+    ];
+
+    const specs = getOpenWorldModelSpecs();
+    let cursor = 0;
+    const worker = async () => {
+      while (cursor < specs.length) {
+        const spec = specs[cursor++];
+        try {
+          await loadEnvironmentModel(spec);
+        } catch (err) {
+          console.warn(`Failed to preload open-world GLB ${spec.file}:`, err);
+        } finally {
+          onStep?.();
+        }
+      }
+    };
+    const modelTasks = Array.from(
+      { length: Math.min(4, specs.length) },
+      () => worker(),
+    );
+    await Promise.all([...textureTasks, ...modelTasks]);
+    openWorldPreloaded = true;
+  })();
+
+  return openWorldPreloadPromise;
 }
 
 export function getEnvAsset(id: EnvModelId): NormalizedEnvAsset | null {

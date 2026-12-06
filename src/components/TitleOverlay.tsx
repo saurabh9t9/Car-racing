@@ -1,5 +1,6 @@
 
 import React from 'react';
+import Compass from 'lucide-react/dist/esm/icons/compass.js';
 import Flag from 'lucide-react/dist/esm/icons/flag.js';
 import MapIcon from 'lucide-react/dist/esm/icons/map.js';
 import Paintbrush from 'lucide-react/dist/esm/icons/paintbrush.js';
@@ -13,6 +14,7 @@ import { AccountMenu } from './auth/AccountMenu';
 
 interface TitleOverlayProps {
   onQuickRace: () => void;
+  onOpenWorld: () => void;
   onOpenMultiplayer: () => void;
   onOpenGarage: () => void;
   onOpenMap: () => void;
@@ -26,6 +28,7 @@ interface TitleOverlayProps {
 
 export const TitleOverlay: React.FC<TitleOverlayProps> = ({
   onQuickRace,
+  onOpenWorld,
   onOpenMultiplayer,
   onOpenGarage,
   onOpenMap,
@@ -179,6 +182,20 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({
             >
               <Flag className="w-4 h-4 [@media(max-height:460px)]:w-3.5 [@media(max-height:460px)]:h-3.5 shrink-0" />
               <span>Race (Solo + AI)</span>
+            </button>
+
+            {/* Open World 7x7 km */}
+            <button
+              type="button"
+              data-testid="btn-open-world"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onOpenWorld();
+              }}
+              className="w-full flex items-center justify-center gap-2 px-4 py-2 [@media(max-height:460px)]:py-1.5 rounded-lg glass-btn-dark border border-[#079FE0]/45 hover:border-[#079FE0]/80 text-[#F5F5F5] font-display font-bold text-xs sm:text-[13px] [@media(max-height:460px)]:text-xs tracking-wide transition-all cursor-pointer active:scale-[0.98] whitespace-nowrap"
+            >
+              <Compass className="w-3.5 h-3.5 text-[#079FE0] shrink-0" />
+              <span>Open World (7×7 km)</span>
             </button>
 
             {/* Multiplayer */}

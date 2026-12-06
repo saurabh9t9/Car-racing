@@ -97,6 +97,7 @@ interface ActiveWeatherState {
 const MAX_RAIN = 420;
 const MAX_SNOW = 220;
 const MAX_BIOME_PARTICLES = 130;
+const MAX_SAND = 280;
 
 const SKY_VERTEX_SHADER = /* glsl */ `
 varying vec3 vWorldDir;
@@ -332,6 +333,15 @@ export class WeatherController {
   private biomeThemeConfigured: TrackTheme | null = null;
   private biomeElapsedSec = 0;
 
+  // Instanced desert sandstorm gusts
+  private readonly sandMesh: THREE.InstancedMesh;
+  private readonly sandMaterial: THREE.MeshBasicMaterial;
+  private readonly sandPositions = new Float32Array(MAX_SAND * 3);
+  private readonly sandSpeeds = new Float32Array(MAX_SAND);
+  private readonly sandPhases = new Float32Array(MAX_SAND);
+  private activeDesertStormMix = 0;
+  private readonly _sandFogColor = new THREE.Color(0xc98a4b);
+
   // Track material bindings
   private trackBindings: TrackWeatherBindings | null = null;
 
@@ -423,7 +433,7 @@ export class WeatherController {
       depthWrite: false,
       fog: false,
     });
-    this.skyMesh = new THREE.Mesh(new THREE.SphereGeometry(880, 32, 20), this.skyMaterial);
+    this.skyMesh = new THREE.Mesh(new THREE.SphereGeometry(2600, 32, 20), this.skyMaterial);
     this.skyMesh.frustumCulled = false;
     this.skyMesh.renderOrder = -10;
     this.skyMesh.name = 'procedural-weather-sky';
@@ -490,6 +500,27 @@ export class WeatherController {
       this.biomePhases[i] = Math.random() * Math.PI * 2;
     }
     this.scene.add(this.biomeParticleMesh);
+
+    // 6. Instanced Desert Sandstorm Streaks (horizontal blowing sand waves)
+    const sandGeo = new THREE.BoxGeometry(0.45, 0.08, 0.14);
+    this.sandMaterial = new THREE.MeshBasicMaterial({
+      color: 0xe6b478,
+      transparent: true,
+      opacity: 0.56,
+      depthWrite: false,
+    });
+    this.sandMesh = new THREE.InstancedMesh(sandGeo, this.sandMaterial, MAX_SAND);
+    this.sandMesh.frustumCulled = false;
+    this.sandMesh.visible = false;
+    this.sandMesh.renderOrder = 5;
+    for (let i = 0; i < MAX_SAND; i++) {
+      this.sandPositions[i * 3] = (Math.random() - 0.5) * 86;
+      this.sandPositions[i * 3 + 1] = 0.2 + Math.random() * 6.5;
+      this.sandPositions[i * 3 + 2] = (Math.random() - 0.5) * 86;
+      this.sandSpeeds[i] = 26 + Math.random() * 14;
+      this.sandPhases[i] = Math.random() * Math.PI * 2;
+    }
+    this.scene.add(this.sandMesh);
 
     this.applyLightsAndAtmosphere();
   }
@@ -703,6 +734,8 @@ export class WeatherController {
     isGarage: boolean;
     cameraPos: THREE.Vector3;
     playerPos: THREE.Vector3;
+    desertStormMix?: number;
+    activeBiome?: TrackTheme;
   }): void {
     const dt = Math.min(Math.max(opts.dt, 0.001), 0.1);
     const alpha = 1 - Math.exp(-dt * 2.8);
@@ -772,9 +805,11 @@ export class WeatherController {
       this.rainMesh.visible = false;
       this.snowMesh.visible = false;
       this.biomeParticleMesh.visible = false;
+      this.sandMesh.visible = false;
       return;
     }
     this.scene.fog = this.fog;
+    this.activeDesertStormMix = Math.max(0, Math.min(1, opts.desertStormMix ?? 0));
 
     // 3. Storm Lightning Envelope (double-flash + optional audio trigger)
     if (tgt.hasLightning && !this.isSoftwareGl) {
@@ -800,6 +835,15 @@ export class WeatherController {
     // 4. Center procedural sky dome around camera
     this.skyMesh.position.copy(opts.cameraPos);
     this.applyLightsAndAtmosphere();
+
+    if (this.activeDesertStormMix > 0.01) {
+      this._sandFogColor.setHex(
+        this.targetProfile.weather === 'night' ? 0x5c422c : 0xc98a4b,
+      );
+      this.fog.color.lerp(this._sandFogColor, this.activeDesertStormMix * 0.72);
+      this.fog.density += this.activeDesertStormMix * 0.0024;
+      this.scene.background = this.fog.color;
+    }
 
     // 5. Follow keyLight shadow frustum around player car with 0.5m texel snapping (reduces shadow shimmer & updates)
     const snapX = Math.round(opts.playerPos.x * 2) * 0.5;
@@ -830,10 +874,11 @@ export class WeatherController {
       Math.max(c.lampIntensity, c.floodlightIntensity),
     );
 
-    // 7. Precipitation & Ambient Biome Particles
+    // 7. Precipitation, Flowing Desert Sandstorm & Ambient Biome Particles
     this.updateRain(dt, opts.cameraPos);
     this.updateSnow(dt, opts.cameraPos);
-    this.updateBiomeParticles(dt, opts.cameraPos);
+    this.updateSandstorm(dt, opts.cameraPos, this.activeDesertStormMix);
+    this.updateBiomeParticles(dt, opts.cameraPos, opts.activeBiome);
 
     // 8. Update post-processing uniforms
     this.syncPostProcessingUniforms();
@@ -1071,8 +1116,58 @@ export class WeatherController {
     this.snowMesh.instanceMatrix.needsUpdate = true;
   }
 
-  private updateBiomeParticles(dt: number, cameraPos: THREE.Vector3): void {
-    const theme = this.trackBindings?.theme;
+  private updateSandstorm(dt: number, cameraPos: THREE.Vector3, mix: number): void {
+    if (mix < 0.04) {
+      this.sandMesh.visible = false;
+      return;
+    }
+
+    const activeCount = Math.max(
+      40,
+      Math.min(MAX_SAND, Math.round(MAX_SAND * Math.min(1, mix * 1.15))),
+    );
+    this.sandMesh.visible = true;
+    this.sandMesh.count = activeCount;
+    this.sandMaterial.opacity = Math.min(0.62, mix * 0.58);
+    this.sandMaterial.color.setHex(
+      this.targetProfile.weather === 'night' ? 0x8f6b47 : 0xe6b478,
+    );
+
+    const t = this.biomeElapsedSec;
+    for (let i = 0; i < activeCount; i++) {
+      const idx = i * 3;
+      const phase = this.sandPhases[i];
+      const spd = this.sandSpeeds[i] * (0.75 + mix * 0.55);
+      this.sandPositions[idx] += spd * dt;
+      this.sandPositions[idx + 1] += Math.sin(t * 3.8 + phase) * 1.6 * dt;
+      this.sandPositions[idx + 2] += (spd * 0.34 + Math.cos(t * 2.4 + phase) * 3.5) * dt;
+
+      if (this.sandPositions[idx] > 43) this.sandPositions[idx] -= 86;
+      if (this.sandPositions[idx + 2] > 43) this.sandPositions[idx + 2] -= 86;
+      if (this.sandPositions[idx + 1] < 0.15 || this.sandPositions[idx + 1] > 7.2) {
+        this.sandPositions[idx + 1] = 0.25 + ((i * 0.37) % 6.2);
+      }
+
+      this._dummy.position.set(
+        cameraPos.x + this.sandPositions[idx],
+        Math.max(0.25, cameraPos.y - 3.0 + this.sandPositions[idx + 1]),
+        cameraPos.z + this.sandPositions[idx + 2],
+      );
+      this._dummy.rotation.set(0, -0.32, Math.sin(t * 4 + phase) * 0.15);
+      const streak = 0.9 + (i % 5) * 0.32;
+      this._dummy.scale.set(streak * (1.0 + mix * 0.65), 0.7 + (i % 3) * 0.25, 1);
+      this._dummy.updateMatrix();
+      this.sandMesh.setMatrixAt(i, this._dummy.matrix);
+    }
+    this.sandMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  private updateBiomeParticles(
+    dt: number,
+    cameraPos: THREE.Vector3,
+    activeBiomeOverride?: TrackTheme,
+  ): void {
+    const theme = activeBiomeOverride ?? this.trackBindings?.theme;
     if (!theme) {
       this.biomeParticleMesh.visible = false;
       return;
@@ -1214,5 +1309,9 @@ export class WeatherController {
     this.scene.remove(this.biomeParticleMesh);
     this.biomeParticleMesh.geometry.dispose();
     this.biomeParticleMaterial.dispose();
+
+    this.scene.remove(this.sandMesh);
+    this.sandMesh.geometry.dispose();
+    this.sandMaterial.dispose();
   }
 }

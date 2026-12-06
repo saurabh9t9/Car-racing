@@ -1,12 +1,21 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import ArrowLeft from 'lucide-react/dist/esm/icons/arrow-left.js';
 import ArrowRight from 'lucide-react/dist/esm/icons/arrow-right.js';
+import Cloud from 'lucide-react/dist/esm/icons/cloud.js';
+import CloudFog from 'lucide-react/dist/esm/icons/cloud-fog.js';
+import CloudLightning from 'lucide-react/dist/esm/icons/cloud-lightning.js';
+import CloudRain from 'lucide-react/dist/esm/icons/cloud-rain.js';
+import Compass from 'lucide-react/dist/esm/icons/compass.js';
 import Minus from 'lucide-react/dist/esm/icons/minus.js';
+import Moon from 'lucide-react/dist/esm/icons/moon.js';
 import Pause from 'lucide-react/dist/esm/icons/pause.js';
 import Plus from 'lucide-react/dist/esm/icons/plus.js';
 import RotateCcw from 'lucide-react/dist/esm/icons/rotate-ccw.js';
 import Settings from 'lucide-react/dist/esm/icons/settings.js';
 import Sliders from 'lucide-react/dist/esm/icons/sliders.js';
+import Snowflake from 'lucide-react/dist/esm/icons/snowflake.js';
+import Sun from 'lucide-react/dist/esm/icons/sun.js';
+import Sunset from 'lucide-react/dist/esm/icons/sunset.js';
 import Volume2 from 'lucide-react/dist/esm/icons/volume-2.js';
 import VolumeX from 'lucide-react/dist/esm/icons/volume-x.js';
 import X from 'lucide-react/dist/esm/icons/x.js';
@@ -22,13 +31,30 @@ import {
   type HudElementId,
   type HudSettings,
 } from '../shared/hudSettings';
+import {
+  getOpenWorldMinimapData,
+  OPEN_WORLD_ZONES,
+  OPEN_WORLD_ZONE_MAP,
+} from '../shared/openWorld';
 import { formatFpsDisplay, type PerformanceTelemetrySnapshot } from '../shared/perfTelemetry';
 import { compileTrack } from '../shared/trackMath';
-import type { TrackDefinition } from '../shared/types';
+import type { TrackDefinition, TrackTheme, WeatherPreset } from '../shared/types';
+import { WEATHER_PRESETS } from '../shared/weather';
 import type { HudTelemetry } from '../game/RaceEngine';
 import { GraphicsSettingsSection, MusicSettingsSection } from './SettingsModal';
 
 export type VirtualControlKey = 'throttle' | 'brake' | 'steerLeft' | 'steerRight';
+
+const WEATHER_ICONS: Record<WeatherPreset, React.ComponentType<{ className?: string }>> = {
+  sunny: Sun,
+  cloudy: Cloud,
+  rainy: CloudRain,
+  storm: CloudLightning,
+  sunset: Sunset,
+  night: Moon,
+  foggy: CloudFog,
+  snowy: Snowflake,
+};
 
 interface RaceHudProps {
   hud: HudTelemetry;
@@ -41,6 +67,7 @@ interface RaceHudProps {
   muted: boolean;
   hudSettings: HudSettings;
   settingsOpen: boolean;
+  activeWeather?: WeatherPreset;
   onChangeGraphicsQuality: (quality: GraphicsQuality) => void;
   onChangeVolume?: (volume: number) => void;
   onChangeChannelVolume: (channel: AudioChannelId, volume: number) => void;
@@ -50,6 +77,8 @@ interface RaceHudProps {
   onPause: () => void;
   onMobileDash: (dir: -1 | 1) => void;
   onVirtualControl: (control: VirtualControlKey, pressed: boolean) => void;
+  onWarpZone?: (zone: TrackTheme) => void;
+  onChangeOpenWorldWeather?: (weather: WeatherPreset) => void;
 }
 
 export function formatRaceTime(ms: number): string {
@@ -285,6 +314,7 @@ export const RaceHud: React.FC<RaceHudProps> = ({
   muted,
   hudSettings,
   settingsOpen,
+  activeWeather = 'sunny',
   onChangeGraphicsQuality,
   onChangeChannelVolume,
   onChangeHudSettings,
@@ -293,9 +323,13 @@ export const RaceHud: React.FC<RaceHudProps> = ({
   onPause,
   onMobileDash,
   onVirtualControl,
+  onWarpZone,
+  onChangeOpenWorldWeather,
 }) => {
   const [settingsTab, setSettingsTab] = useState<'hud' | 'music' | 'graphics'>('graphics');
   const [selectedElement, setSelectedElement] = useState<HudElementId | 'all'>('stats');
+  const [warpMenuOpen, setWarpMenuOpen] = useState(false);
+  const [weatherMenuOpen, setWeatherMenuOpen] = useState(false);
   const dragRef = useRef<{
     id: HudElementId;
     startX: number;
@@ -324,6 +358,8 @@ export const RaceHud: React.FC<RaceHudProps> = ({
   useEffect(() => {
     if (settingsOpen) {
       setSettingsTab('graphics');
+      setWarpMenuOpen(false);
+      setWeatherMenuOpen(false);
       activePointersRef.current.clear();
       onVirtualControl('throttle', false);
       onVirtualControl('brake', false);
@@ -399,8 +435,16 @@ export const RaceHud: React.FC<RaceHudProps> = ({
     };
   }, [hudEditingActive, hudSettings, onChangeHudSettings]);
 
-  // Precompute normalized SVG path & bounding box for the track minimap
+  const openWorldMap = useMemo(
+    () => (hud.isOpenWorld ? getOpenWorldMinimapData() : null),
+    [hud.isOpenWorld],
+  );
+
+  // Precompute normalized SVG path & bounding box for the circuit minimap
   const minimapData = useMemo(() => {
+    if (hud.isOpenWorld) {
+      return null;
+    }
     const compiled = compileTrack(track, 90);
     let minX = Infinity;
     let maxX = -Infinity;
@@ -433,7 +477,12 @@ export const RaceHud: React.FC<RaceHudProps> = ({
         .join(' ') + ' Z';
 
     return { d, toSvg, size };
-  }, [track]);
+  }, [track, hud.isOpenWorld]);
+
+  const activeZoneSpec =
+    hud.activeZone && hud.activeZone !== 'highway'
+      ? OPEN_WORLD_ZONE_MAP[hud.activeZone] ?? null
+      : null;
 
   const dashReady = hud.dashCooldownRatio <= 0.02;
 
@@ -556,27 +605,57 @@ export const RaceHud: React.FC<RaceHudProps> = ({
             clipPath: 'polygon(0 0, 100% 0, calc(100% - 14px) 100%, 0 100%)',
           }}
         >
-          <div className="font-display text-[11px] min-[480px]:text-xs sm:text-base font-extrabold text-white tabular-nums tracking-wide">
-            {hud.position}/{hud.totalRacers}
-          </div>
+          {hud.isOpenWorld ? (
+            <>
+              <div className="flex flex-col leading-none">
+                <span className="text-[8px] sm:text-[10px] font-semibold tracking-wider text-slate-300 uppercase">
+                  ZONE
+                </span>
+                <span
+                  data-testid="hud-openworld-zone"
+                  className="font-display text-[10.5px] min-[480px]:text-[11px] sm:text-sm font-extrabold uppercase tracking-wide mt-0.5"
+                  style={{ color: activeZoneSpec?.accentColor ?? '#38bdf8' }}
+                >
+                  {activeZoneSpec ? activeZoneSpec.shortLabel : 'HIGHWAY'}
+                </span>
+              </div>
 
-          <div className="flex flex-col leading-none">
-            <span className="text-[8px] sm:text-[10px] font-semibold tracking-wider text-slate-300 uppercase">
-              LAP
-            </span>
-            <span className="font-display text-[10.5px] min-[480px]:text-[11px] sm:text-sm font-bold text-white tabular-nums mt-0.5">
-              {hud.lap}/{hud.totalLaps}
-            </span>
-          </div>
+              <div className="flex flex-col leading-none">
+                <span className="text-[8px] sm:text-[10px] font-semibold tracking-wider text-slate-300 uppercase">
+                  DIST
+                </span>
+                <span className="font-mono-num text-[10.5px] min-[480px]:text-[11px] sm:text-sm font-bold text-white mt-0.5 tabular-nums">
+                  {(hud.distanceKm ?? 0).toFixed(2)}km
+                </span>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="font-display text-[11px] min-[480px]:text-xs sm:text-base font-extrabold text-white tabular-nums tracking-wide">
+                {hud.position}/{hud.totalRacers}
+              </div>
 
-          <div className="flex flex-col leading-none">
-            <span className="text-[8px] sm:text-[10px] font-semibold tracking-wider text-slate-300 uppercase">
-              TIME
-            </span>
-            <span className="font-mono-num text-[10.5px] min-[480px]:text-[11px] sm:text-sm font-bold text-white mt-0.5">
-              {formatRaceTime(hud.elapsedMs)}
-            </span>
-          </div>
+              <div className="flex flex-col leading-none">
+                <span className="text-[8px] sm:text-[10px] font-semibold tracking-wider text-slate-300 uppercase">
+                  LAP
+                </span>
+                <span className="font-display text-[10.5px] min-[480px]:text-[11px] sm:text-sm font-bold text-white tabular-nums mt-0.5">
+                  {hud.lap}/{hud.totalLaps}
+                </span>
+              </div>
+            </>
+          )}
+
+          {!hud.isOpenWorld && (
+            <div className="flex flex-col leading-none">
+              <span className="text-[8px] sm:text-[10px] font-semibold tracking-wider text-slate-300 uppercase">
+                TIME
+              </span>
+              <span className="font-mono-num text-[10.5px] min-[480px]:text-[11px] sm:text-sm font-bold text-white mt-0.5">
+                {formatRaceTime(hud.elapsedMs)}
+              </span>
+            </div>
+          )}
 
           <div className="flex flex-col leading-none">
             <span className="text-[8px] sm:text-[10px] font-semibold tracking-wider text-slate-300 uppercase">
@@ -678,7 +757,7 @@ export const RaceHud: React.FC<RaceHudProps> = ({
         </button>
       </div>
 
-      {/* 6. Top-Right Minimap (Independent) */}
+      {/* 6. Top-Right Minimap / 7x7 km World Radar (Independent) */}
       <div
         data-testid="hud-widget-minimap"
         onPointerDown={(e) => startDragWidget('minimap', e)}
@@ -686,36 +765,247 @@ export const RaceHud: React.FC<RaceHudProps> = ({
         className={`fixed top-[max(0.6rem,calc(var(--safe-top)+0.2rem))] right-[max(0.6rem,calc(var(--safe-right)+0.4rem))] min-[480px]:top-[max(0.65rem,calc(var(--safe-top)+0.25rem))] min-[480px]:right-[max(0.75rem,calc(var(--safe-right)+0.5rem))] sm:top-4 sm:right-[max(1rem,calc(var(--safe-right)+0.75rem))] ${widgetLayerZ} ${editFrameClass('minimap', 'rounded-md')}`}
       >
         <div className="p-1 min-[480px]:p-1.5 rounded-md glass-panel border border-[#ff6b1a]/60 shadow-[0_0_12px_rgba(255,90,0,0.22)]">
-          <svg
-            width={minimapData.size}
-            height={minimapData.size}
-            viewBox={`0 0 ${minimapData.size} ${minimapData.size}`}
-            className="w-[64px] h-[50px] min-[480px]:w-[70px] min-[480px]:h-[56px] sm:w-[100px] sm:h-[78px]"
-          >
-            <path
-              d={minimapData.d}
-              fill="none"
-              stroke="rgba(248,250,252,0.9)"
-              strokeWidth="4.2"
-              strokeLinejoin="round"
-            />
-            {hud.racersMinimap.map((r) => {
-              const pt = minimapData.toSvg(r.x, r.z);
-              return (
-                <circle
-                  key={r.id}
-                  cx={pt.x}
-                  cy={pt.y}
-                  r={r.isLocal ? 4.4 : 3.1}
-                  fill={r.isLocal ? '#ff7a18' : r.color}
-                  stroke="#140c08"
-                  strokeWidth="1.2"
+          {hud.isOpenWorld && openWorldMap ? (
+            <svg
+              width={openWorldMap.size}
+              height={openWorldMap.size}
+              viewBox={`0 0 ${openWorldMap.size} ${openWorldMap.size}`}
+              className="w-[66px] h-[54px] min-[480px]:w-[74px] min-[480px]:h-[60px] sm:w-[104px] sm:h-[84px]"
+            >
+              <rect
+                x="4"
+                y="4"
+                width={openWorldMap.size - 8}
+                height={openWorldMap.size - 8}
+                rx="6"
+                fill="rgba(7, 13, 24, 0.72)"
+                stroke="rgba(56, 189, 248, 0.28)"
+                strokeWidth="1.2"
+              />
+              {openWorldMap.coastlinePath && (
+                <path
+                  d={openWorldMap.coastlinePath}
+                  fill="rgba(14, 116, 144, 0.36)"
+                  stroke="rgba(56, 189, 248, 0.48)"
+                  strokeWidth="1"
                 />
-              );
-            })}
-          </svg>
+              )}
+              {openWorldMap.riverPaths.map((d, idx) => (
+                <path
+                  key={`river-${idx}`}
+                  d={d}
+                  fill="none"
+                  stroke="rgba(56, 189, 248, 0.62)"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              ))}
+              {openWorldMap.highways.map((d, idx) => (
+                <path
+                  key={idx}
+                  d={d}
+                  fill="none"
+                  stroke="rgba(226,232,240,0.52)"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                />
+              ))}
+              {openWorldMap.circuits.map((c) => (
+                <g key={c.id}>
+                  <path
+                    d={c.d}
+                    fill="none"
+                    stroke={c.color}
+                    strokeWidth="3.2"
+                    strokeLinejoin="round"
+                  />
+                  <circle cx={c.cx} cy={c.cy} r="2.6" fill={c.color} opacity="0.85" />
+                </g>
+              ))}
+              {hud.racersMinimap.map((r) => {
+                const pt = openWorldMap.toSvg(r.x, r.z);
+                if (r.isLocal) {
+                  const deg = ((hud.localHeading ?? 0) * 180) / Math.PI;
+                  return (
+                    <g key={r.id} transform={`translate(${pt.x.toFixed(1)}, ${pt.y.toFixed(1)}) rotate(${(180 - deg).toFixed(1)})`}>
+                      <polygon
+                        points="0,-6.2 4.6,4.5 0,2.2 -4.6,4.5"
+                        fill="#ff8a2b"
+                        stroke="#ffffff"
+                        strokeWidth="1.1"
+                      />
+                    </g>
+                  );
+                }
+                return (
+                  <circle
+                    key={r.id}
+                    cx={pt.x}
+                    cy={pt.y}
+                    r={2.8}
+                    fill={r.color}
+                    stroke="#0b1019"
+                    strokeWidth="1"
+                  />
+                );
+              })}
+            </svg>
+          ) : minimapData ? (
+            <svg
+              width={minimapData.size}
+              height={minimapData.size}
+              viewBox={`0 0 ${minimapData.size} ${minimapData.size}`}
+              className="w-[64px] h-[50px] min-[480px]:w-[70px] min-[480px]:h-[56px] sm:w-[100px] sm:h-[78px]"
+            >
+              <path
+                d={minimapData.d}
+                fill="none"
+                stroke="rgba(248,250,252,0.9)"
+                strokeWidth="4.2"
+                strokeLinejoin="round"
+              />
+              {hud.racersMinimap.map((r) => {
+                const pt = minimapData.toSvg(r.x, r.z);
+                return (
+                  <circle
+                    key={r.id}
+                    cx={pt.x}
+                    cy={pt.y}
+                    r={r.isLocal ? 4.4 : 3.1}
+                    fill={r.isLocal ? '#ff7a18' : r.color}
+                    stroke="#140c08"
+                    strokeWidth="1.2"
+                  />
+                );
+              })}
+            </svg>
+          ) : null}
         </div>
       </div>
+
+      {/* 6b. Open World Quick Zone Warp Toggle & Popover (Portrait & Landscape Safe) */}
+      {hud.isOpenWorld && onWarpZone && !settingsOpen && (
+        <div className="pointer-events-auto fixed top-[calc(max(0.6rem,var(--safe-top)+0.2rem)+66px)] right-[calc(max(0.6rem,var(--safe-right)+0.4rem)+40px)] min-[480px]:top-[calc(max(0.65rem,var(--safe-top)+0.25rem)+38px)] min-[480px]:right-[calc(max(0.75rem,var(--safe-right)+0.5rem)+138px)] sm:top-[54px] sm:right-[calc(max(1rem,var(--safe-right)+0.75rem)+164px)] z-20 flex flex-col items-end">
+          <button
+            type="button"
+            tabIndex={-1}
+            data-testid="btn-openworld-warp"
+            {...bindInstantAction('warpToggle', () => {
+              setWeatherMenuOpen(false);
+              setWarpMenuOpen((prev) => !prev);
+            })}
+            aria-label="Fast Travel Zones"
+            aria-expanded={warpMenuOpen}
+            className={`flex items-center justify-center w-8 h-8 rounded-md glass-btn-hud touch-none transition-all active:scale-95 cursor-pointer ${
+              warpMenuOpen ? 'text-[#38bdf8] border-[#38bdf8]/70' : 'text-white/95 hover:text-[#38bdf8]'
+            }`}
+          >
+            <Compass className="w-4 h-4" />
+          </button>
+
+          {warpMenuOpen && (
+            <div
+              data-testid="openworld-warp-menu"
+              className="mt-1.5 w-[164px] sm:w-[184px] rounded-xl glass-panel border border-white/15 p-1.5 shadow-2xl space-y-1"
+            >
+              <div className="px-2 py-0.5 text-[9.5px] font-semibold uppercase tracking-wider text-slate-400">
+                Fast Travel (7×7 km)
+              </div>
+              {OPEN_WORLD_ZONES.map((z) => {
+                const isCurrent = hud.activeZone === z.id;
+                return (
+                  <button
+                    key={z.id}
+                    type="button"
+                    tabIndex={-1}
+                    onClick={() => {
+                      onWarpZone(z.id);
+                      setWarpMenuOpen(false);
+                    }}
+                    className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-[11px] font-semibold transition-all cursor-pointer active:scale-[0.98] ${
+                      isCurrent
+                        ? 'glass-btn-orange-soft text-white'
+                        : 'glass-btn-subtle text-slate-200 hover:text-white'
+                    }`}
+                  >
+                    <span className="flex items-center gap-1.5 min-w-0">
+                      <span
+                        className="w-2 h-2 rounded-full shrink-0"
+                        style={{ backgroundColor: z.accentColor }}
+                      />
+                      <span className="truncate">{z.shortLabel}</span>
+                    </span>
+                    <span className="font-mono-num text-[9px] text-slate-400">WARP</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* 6c. Open World Live Weather Control Toggle & Popover (Portrait & Landscape Safe) */}
+      {hud.isOpenWorld && onChangeOpenWorldWeather && !settingsOpen && (() => {
+        const ActiveWeatherIcon = WEATHER_ICONS[activeWeather] ?? Sun;
+        return (
+          <div className="pointer-events-auto fixed top-[calc(max(0.6rem,var(--safe-top)+0.2rem)+104px)] right-[max(0.6rem,calc(var(--safe-right)+0.4rem))] min-[480px]:top-[max(0.65rem,calc(var(--safe-top)+0.25rem))] min-[480px]:right-[calc(max(0.75rem,var(--safe-right)+0.5rem)+176px)] sm:top-4 sm:right-[calc(max(1rem,var(--safe-right)+0.75rem)+202px)] z-20 flex flex-col items-end">
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="btn-openworld-weather"
+              {...bindInstantAction('weatherToggle', () => {
+                setWarpMenuOpen(false);
+                setWeatherMenuOpen((prev) => !prev);
+              })}
+              aria-label="Open World Weather"
+              aria-expanded={weatherMenuOpen}
+              className={`flex items-center justify-center w-8 h-8 rounded-md glass-btn-hud touch-none transition-all active:scale-95 cursor-pointer ${
+                weatherMenuOpen ? 'text-[#fbbf24] border-[#fbbf24]/70' : 'text-white/95 hover:text-[#fbbf24]'
+              }`}
+            >
+              <ActiveWeatherIcon className="w-4 h-4" />
+            </button>
+
+            {weatherMenuOpen && (
+              <div
+                data-testid="openworld-weather-menu"
+                className="mt-1.5 w-[184px] sm:w-[208px] rounded-xl glass-panel border border-white/15 p-1.5 shadow-2xl"
+              >
+                <div className="px-1.5 pb-1 text-[9.5px] font-semibold uppercase tracking-wider text-slate-400">
+                  Weather Control
+                </div>
+                <div className="grid grid-cols-2 gap-1">
+                  {WEATHER_PRESETS.map((preset) => {
+                    const Icon = WEATHER_ICONS[preset.id];
+                    const selected = activeWeather === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        tabIndex={-1}
+                        data-testid={`btn-weather-${preset.id}`}
+                        onClick={() => {
+                          onChangeOpenWorldWeather(preset.id);
+                          setWeatherMenuOpen(false);
+                        }}
+                        className={`flex items-center gap-1.5 px-2 py-1.5 rounded-lg text-[10.5px] font-semibold transition-all cursor-pointer active:scale-[0.98] ${
+                          selected
+                            ? 'glass-btn-orange-soft text-white'
+                            : 'glass-btn-subtle text-slate-200 hover:text-white'
+                        }`}
+                      >
+                        <Icon className="w-3.5 h-3.5 shrink-0" />
+                        <span className="truncate">{preset.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Center Non-Blocking Countdown / Ram Banner */}
       {!settingsOpen && (
