@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
+import { KTX2Loader } from 'three/examples/jsm/loaders/KTX2Loader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { resolveEnvMaterialFlags } from '../shared/envMaterial';
@@ -76,7 +77,12 @@ export type EnvModelId =
   | 'pinwheel'
   | 'campus_snack_cart'
   | 'campus_cafe_set'
-  | 'campus_market_umbrella';
+  | 'campus_market_umbrella'
+  | 'army_tent'
+  | 'bayou_shack'
+  | 'guard_tower'
+  | 'traffic_cone'
+  | 'tyre_barrier';
 
 interface EnvModelSpec {
   id: EnvModelId;
@@ -171,6 +177,13 @@ const ENV_MODEL_SPECS: EnvModelSpec[] = [
   { id: 'sakura_japanese_temple', file: '/models/env/sakura pass/chinese_hall.glb', targetHeight: 13.0, variant: 'racing_prop' },
   { id: 'sakura_lamp_pagoda', file: '/models/env/sakura pass/japanese_wooden_lamp_pagoda.glb', targetHeight: 5.8, variant: 'racing_prop' },
   { id: 'sakura_drum', file: '/models/env/sakura pass/maybe_jp_drum.glb', targetHeight: 4.0, variant: 'racing_prop' },
+
+  // Outpost Structures & Safety Props
+  { id: 'army_tent', file: '/models/env/structures/army-tent.glb', targetHeight: 4.4, variant: 'campus_pbr' },
+  { id: 'bayou_shack', file: '/models/env/structures/bayou-shack-on-stilts.glb', targetHeight: 6.2, variant: 'campus_pbr' },
+  { id: 'guard_tower', file: '/models/env/structures/guard-tower.glb', targetHeight: 9.2, variant: 'campus_pbr' },
+  { id: 'traffic_cone', file: '/models/env/props/traffic-cone.glb', targetHeight: 0.9, variant: 'campus_pbr' },
+  { id: 'tyre_barrier', file: '/models/env/props/tyre-barrier-v1-lod0.glb', targetHeight: 1.05, variant: 'campus_pbr' },
 ];
 
 export interface EnvMeshPart {
@@ -204,11 +217,30 @@ const completedThemes = new Set<TrackTheme>();
 const pendingEnvLoads = new Map<EnvModelId, Promise<void>>();
 const parsedGlbSceneCache = new Map<string, Promise<THREE.Group>>();
 let envLoader: GLTFLoader | null = null;
+let envKtx2Loader: KTX2Loader | null = null;
+let envKtx2Detected = false;
+
+export function initEnvKtx2Support(renderer: THREE.WebGLRenderer): void {
+  if (envKtx2Detected) return;
+  try {
+    if (!envKtx2Loader) {
+      envKtx2Loader = new KTX2Loader();
+      envKtx2Loader.setTranscoderPath('/basis/');
+    }
+    envKtx2Loader.detectSupport(renderer);
+    envKtx2Detected = true;
+    if (envLoader) {
+      envLoader.setKTX2Loader(envKtx2Loader);
+    }
+  } catch {
+    // Ignore if KTX2 feature detection fails on software/fallback contexts
+  }
+}
 
 const COMMON_ENV_MODEL_IDS: readonly EnvModelId[] = [
   'race_drag_start_and_finish_line', 'grandstand_covered', 'pits_garage', 'pits_office',
   'banner_tower', 'billboard', 'flag_checkers', 'light_post', 'tent',
-  'barrier_red', 'barrier_white', 'pylon',
+  'barrier_red', 'barrier_white', 'pylon', 'traffic_cone', 'tyre_barrier',
   'campus_planter_box', 'shrub_manicured_hedge', 'courtyard_landscape_berm',
   'campus_snack_cart', 'campus_cafe_set', 'campus_market_umbrella',
   'campus_jump_ramp', 'campus_landing_ramp', 'campus_bridge',
@@ -219,11 +251,12 @@ const THEME_ENV_MODEL_IDS: Record<TrackTheme, readonly EnvModelId[]> = {
     'pine_tall_a', 'pine_round', 'rock_large', 'env_spruce_trees', 'env_lowpoly_tree', 'env_stylized_rocks',
     'env_peak_cliff_mountain_rock', 'santa_cruz_ridgeline', 'tree_coast_redwood', 'tree_coast_live_oak',
     'sierra_granite_boulder_a', 'sierra_granite_boulder_b', 'ornamental_grass_plume', 'campus_office_pavilion',
+    'bayou_shack',
   ],
   sunset: [
     'canyon_rock', 'cactus_tall', 'cactus_short', 'env_dry_tree', 'env_dry_grass',
     'env_peak_cliff_mountain_rock', 'santa_cruz_ridgeline', 'sierra_granite_boulder_a', 'sierra_granite_boulder_b',
-    'ornamental_grass_plume', 'shrub_coastal_cluster',
+    'ornamental_grass_plume', 'shrub_coastal_cluster', 'army_tent', 'guard_tower',
   ],
   midnight: [
     'skyscraper_a', 'skyscraper_b', 'skyscraper_c', 'building_a',
@@ -235,6 +268,7 @@ const THEME_ENV_MODEL_IDS: Record<TrackTheme, readonly EnvModelId[]> = {
     'env_peak_cliff_mountain_rock', 'santa_cruz_ridgeline', 'tree_coast_live_oak', 'tree_coast_redwood',
     'shrub_coastal_cluster', 'ornamental_grass_plume', 'sierra_granite_boulder_a', 'sierra_granite_boulder_b',
     'shoreline_amphitheatre', 'bay_view_canopy_pavilion', 'campus_office_pavilion_v6', 'pink_flamingo', 'pinwheel',
+    'bayou_shack', 'guard_tower',
   ],
   sakura: [
     'env_spruce_trees', 'env_stylized_rocks', 'env_peak_cliff_mountain_rock', 'santa_cruz_ridgeline',
@@ -293,6 +327,9 @@ export const OPEN_WORLD_ENV_MODEL_IDS: readonly EnvModelId[] = [
   'sakura_japanese_temple',
   'sakura_lamp_pagoda',
   'sakura_drum',
+  'army_tent',
+  'bayou_shack',
+  'guard_tower',
 ];
 
 function getEnvGltfLoader(): GLTFLoader {
@@ -303,6 +340,9 @@ function getEnvGltfLoader(): GLTFLoader {
     const draco = new DRACOLoader();
     draco.setDecoderPath('/draco/');
     loader.setDRACOLoader(draco);
+    if (envKtx2Loader && envKtx2Detected) {
+      loader.setKTX2Loader(envKtx2Loader);
+    }
     envLoader = loader;
   }
   return envLoader;

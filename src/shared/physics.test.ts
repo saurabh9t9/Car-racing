@@ -1341,5 +1341,87 @@ test('stepOpenWorldVehicle drives freely across highways/off-road, launches on r
   assert.ok(hudSrc.includes('btn-openworld-weather'), 'RaceHud should expose live Weather Control button');
 });
 
+test('all 34 CAR_MODELS and new environment GLBs live in public/models with Meshopt compression and clean root', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const { CAR_MODELS } = await import('./carCatalog');
+
+  const rootGlbs = fs
+    .readdirSync(process.cwd())
+    .filter((name) => name.toLowerCase().endsWith('.glb'));
+  assert.deepEqual(rootGlbs, [], `Workspace root must not contain loose GLBs: ${rootGlbs.join(', ')}`);
+
+  assert.equal(CAR_MODELS.length, 34, 'Expected 34 curated cars in CAR_MODELS');
+  for (const car of CAR_MODELS) {
+    const abs = path.resolve(process.cwd(), 'public', car.file.replace(/^\//, ''));
+    assert.ok(fs.existsSync(abs), `Missing car GLB for ${car.id}: ${abs}`);
+    const head = fs.readFileSync(abs).subarray(0, 262_144).toString('utf8');
+    assert.ok(
+      head.includes('EXT_meshopt_compression') || head.includes('KHR_mesh_quantization'),
+      `Expected compressed GLB for ${car.id}`,
+    );
+  }
+
+  for (const rel of [
+    'public/models/env/structures/army-tent.glb',
+    'public/models/env/structures/bayou-shack-on-stilts.glb',
+    'public/models/env/structures/guard-tower.glb',
+    'public/models/env/props/traffic-cone.glb',
+    'public/models/env/props/tyre-barrier-v1-lod0.glb',
+  ]) {
+    const abs = path.resolve(process.cwd(), rel);
+    assert.ok(fs.existsSync(abs), `Expected environment GLB at ${rel}`);
+  }
+});
+
+test('garage company and Formula filters cover all 34 vehicles without empty or single-car bloat', async () => {
+  const {
+    CAR_MODELS,
+    GARAGE_CATEGORY_FILTERS,
+    matchesGarageCategoryFilter,
+  } = await import('./carCatalog');
+
+  assert.equal(GARAGE_CATEGORY_FILTERS.length, 9);
+  for (const filter of GARAGE_CATEGORY_FILTERS) {
+    const matches = CAR_MODELS.filter((m) => matchesGarageCategoryFilter(m, filter));
+    assert.ok(matches.length >= 2, `Filter '${filter}' must match at least 2 vehicles, got ${matches.length}`);
+  }
+
+  const specificFilters = GARAGE_CATEGORY_FILTERS.filter((f) => f !== 'All');
+  for (const car of CAR_MODELS) {
+    const matched = specificFilters.filter((f) => matchesGarageCategoryFilter(car, f));
+    assert.ok(matched.length >= 1, `Vehicle ${car.id} must be reachable from at least 1 company/class filter`);
+  }
+
+  assert.equal(CAR_MODELS.filter((m) => matchesGarageCategoryFilter(m, 'Formula')).length, 7);
+  assert.equal(CAR_MODELS.filter((m) => matchesGarageCategoryFilter(m, 'Lamborghini')).length, 5);
+  assert.equal(CAR_MODELS.filter((m) => matchesGarageCategoryFilter(m, 'McLaren')).length, 9);
+  assert.equal(CAR_MODELS.filter((m) => matchesGarageCategoryFilter(m, 'Koenigsegg')).length, 4);
+  assert.equal(CAR_MODELS.filter((m) => matchesGarageCategoryFilter(m, 'Pagani')).length, 3);
+  assert.equal(CAR_MODELS.filter((m) => matchesGarageCategoryFilter(m, 'BMW')).length, 3);
+  assert.equal(CAR_MODELS.filter((m) => matchesGarageCategoryFilter(m, 'Audi')).length, 2);
+  assert.equal(CAR_MODELS.filter((m) => matchesGarageCategoryFilter(m, 'GT & Patrol')).length, 4);
+});
+
+test('collectStartupVehicleTargets includes all catalog cars plus newly discovered vehicle GLBs without truncation', async () => {
+  const { CAR_MODELS, collectStartupVehicleTargets } = await import('./carCatalog');
+
+  const targets = collectStartupVehicleTargets('lamborghini_veneno_2013', ['mclaren_w1_2025'], [
+    { id: 'proj_existing', glbUrl: '/models/2013_lamborghini_veneno.glb' },
+    { id: 'proj_new_concept', glbUrl: '/models/future_hypercar_concept.glb' },
+  ]);
+
+  assert.equal(targets[0].key, 'lamborghini_veneno_2013');
+  assert.equal(targets[1].key, 'mclaren_w1_2025');
+  assert.equal(
+    targets.length,
+    CAR_MODELS.length + 1,
+    'Startup preload must include every CAR_MODELS entry plus unique discovered vehicle GLBs',
+  );
+  assert.ok(
+    targets.some((t) => t.file === '/models/future_hypercar_concept.glb'),
+    'Newly discovered vehicle GLB should be queued in startup downloading',
+  );
+});
 
 

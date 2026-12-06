@@ -431,6 +431,13 @@ function buildObstacleMesh(
   }
 
   if (kind === 'tire_stack') {
+    const tyreBarrier = cloneEnvAssetGroup('tyre_barrier');
+    if (tyreBarrier) {
+      tyreBarrier.scale.set(0.95, 1.05, 0.95);
+      obsGroup.add(tyreBarrier);
+      return obsGroup;
+    }
+
     const rubberMat = new THREE.MeshStandardMaterial({
       color: 0x1a1e26,
       roughness: 0.86,
@@ -462,18 +469,18 @@ function buildObstacleMesh(
     return obsGroup;
   }
 
-  // cone_cluster: 3 real GLB pylons
+  // cone_cluster: prefer new detailed traffic_cone GLB, fallback to pylon GLB or procedural cone
   const offsets = [
     { x: 0, z: 0.52 },
     { x: -0.55, z: -0.38 },
     { x: 0.55, z: -0.38 },
   ];
   for (const off of offsets) {
-    const pylon = cloneEnvAssetGroup('pylon');
-    if (pylon) {
-      pylon.position.set(off.x, 0, off.z);
-      pylon.scale.setScalar(1.05);
-      obsGroup.add(pylon);
+    const coneModel = cloneEnvAssetGroup('traffic_cone') ?? cloneEnvAssetGroup('pylon');
+    if (coneModel) {
+      coneModel.position.set(off.x, 0, off.z);
+      coneModel.scale.setScalar(1.05);
+      obsGroup.add(coneModel);
     } else {
       const cone = new THREE.Mesh(
         new THREE.ConeGeometry(0.24, 0.92, 10),
@@ -1066,8 +1073,12 @@ export function buildTrackScene(
   queueTracksideProp('pits_office', 0.942, paddockLateral + 1.5, true, 1.15);
   queueTracksideProp('pits_garage', 0.96, -paddockLateral, true, 1.1);
   queueTracksideProp('pits_garage', 0.005, -paddockLateral, true, 1.1);
-  queueTracksideProp('tent', 0.048, -paddockLateral, true, 1.15);
-  queueTracksideProp('tent', 0.07, -paddockLateral, true, 1.15);
+  const tentModel: EnvModelId = track.def.theme === 'sunset' ? 'army_tent' : 'tent';
+  queueTracksideProp(tentModel, 0.048, -paddockLateral, true, 1.15);
+  queueTracksideProp(tentModel, 0.07, -paddockLateral, true, 1.15);
+  if (track.def.theme === 'sunset') {
+    queueTracksideProp('guard_tower', 0.935, -paddockLateral - 5.5, true, 1.0);
+  }
   queueTracksideProp('flag_checkers', 0.012, halfW + 6.4, true, 1.0);
 
   // Paddock Planters, Manicured Hedges, Cafe Sets & Snack Carts in fan apron (safely behind barriers)
@@ -1099,6 +1110,8 @@ export function buildTrackScene(
     'pits_garage',
     'pits_office',
     'tent',
+    'army_tent',
+    'guard_tower',
     'banner_tower',
   ]);
   for (const [modelId, list] of tracksideBatches.entries()) {

@@ -1,10 +1,16 @@
 import * as THREE from 'three';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { KTX2Loader } from 'three/examples/jsm/loaders/KTX2Loader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { CAR_MODELS, DEFAULT_MODEL_ID, getCarModelSpec } from '../shared/carCatalog';
-import type { TrackTheme } from '../shared/types';
+import {
+  CAR_MODELS,
+  collectStartupVehicleTargets,
+  DEFAULT_MODEL_ID,
+  getCarModelSpec,
+} from '../shared/carCatalog';
+import type { ProjectGlbCatalogItem, TrackTheme } from '../shared/types';
 import {
   ensurePersistentStorage,
   fetchModelBufferCached,
@@ -23,6 +29,9 @@ import {
 import {
   analyzeMeshNormalsAndWinding,
   classifyCarMaterialState,
+  computeBodyReferenceDimensions,
+  getCarMaterialFinishProfile,
+  isFloorOrBackdropPlaneMesh,
   repairCarGeometryNormalsAndWinding,
 } from '../shared/carGeometryRepair';
 export {
@@ -70,37 +79,65 @@ let cachedCarName: string | null = null;
 let cachedEnvProto: THREE.Group | null = null;
 let cachedEnvName: string | null = null;
 
-// Cache for the built-in 15 race car .glb models keyed by modelId
+// Cache for all race car .glb models keyed by modelId
 const modelProtoCache = new Map<string, THREE.Group>();
 const pendingModelLoads = new Map<string, Promise<THREE.Group | null>>();
 const pendingProgressListeners = new Map<string, Set<(ratio: number) => void>>();
 
 let sharedLoader: GLTFLoader | null = null;
+let sharedKtx2Loader: KTX2Loader | null = null;
+let sharedKtx2Detected = false;
 
-function getNavigatorConnection(): NetworkInfoLike | undefined {
-  if (typeof navigator === 'undefined') return undefined;
-  return (navigator as Navigator & { connection?: NetworkInfoLike }).connection;
+export function initCustomModelKtx2Support(renderer: THREE.WebGLRenderer): void {
+  if (sharedKtx2Detected) return;
+  try {
+    if (!sharedKtx2Loader) {
+      sharedKtx2Loader = new KTX2Loader();
+      sharedKtx2Loader.setTranscoderPath('/basis/');
+    }
+    sharedKtx2Loader.detectSupport(renderer);
+    sharedKtx2Detected = true;
+    if (sharedLoader) {
+      sharedLoader.setKTX2Loader(sharedKtx2Loader);
+    }
+  } catch {
+    // Ignore if KTX2 feature detection fails on software/fallback contexts
+  }
+}
+
+function getNavigatorConnection(): NetworkInfoLike | null {
+  if (typeof navigator === 'undefined') return null;
+  const nav = navigator as Navigator & {
+    connection?: NetworkInfoLike;
+    mozConnection?: NetworkInfoLike;
+    webkitConnection?: NetworkInfoLike;
+  };
+  return nav.connection ?? nav.mozConnection ?? nav.webkitConnection ?? null;
 }
 
 export function getNetworkProfile(): NetworkProfile {
   const conn = getNavigatorConnection();
   const saveData = Boolean(conn?.saveData);
-  const eff = conn?.effectiveType;
-  const downlink = typeof conn?.downlink === 'number' ? conn.downlink : null;
-  const measured = getMeasuredNetworkMbps();
+  const measuredMbps = getMeasuredNetworkMbps();
+  const downlink = measuredMbps ?? conn?.downlink ?? null;
+  const effectiveType = (conn?.effectiveType ?? '').toLowerCase();
 
-  if (saveData || eff === 'slow-2g' || eff === '2g' || eff === '3g') {
-    return { tier: 'slow', saveData, measuredMbps: measured ?? downlink };
+  let tier: NetworkTier = 'fast';
+  if (
+    saveData ||
+    effectiveType === 'slow-2g' ||
+    effectiveType === '2g' ||
+    (downlink !== null && downlink < 2.5)
+  ) {
+    tier = 'slow';
+  } else if (effectiveType === '3g' || (downlink !== null && downlink < 10)) {
+    tier = 'medium';
   }
-
-  const effectiveMbps = measured ?? downlink;
-  if (effectiveMbps !== null) {
-    if (effectiveMbps < 2.5) return { tier: 'slow', saveData, measuredMbps: effectiveMbps };
-    if (effectiveMbps < 6.5) return { tier: 'medium', saveData, measuredMbps: effectiveMbps };
-    return { tier: 'fast', saveData, measuredMbps: effectiveMbps };
-  }
-
-  return { tier: 'medium', saveData, measuredMbps: null };
+  return {
+    tier,
+    saveData,
+    measuredMbps,
+  };
 }
 
 function getSharedLoader(): GLTFLoader {
@@ -110,6 +147,9 @@ function getSharedLoader(): GLTFLoader {
     const draco = new DRACOLoader();
     draco.setDecoderPath('/draco/');
     loader.setDRACOLoader(draco);
+    if (sharedKtx2Loader && sharedKtx2Detected) {
+      loader.setKTX2Loader(sharedKtx2Loader);
+    }
     sharedLoader = loader;
   }
   return sharedLoader;
@@ -314,12 +354,86 @@ function meshMapHasTranslucentAlpha(
   return false;
 }
 
+function upgradeCarMaterialToPhysical(
+  srcMat: THREE.Material,
+  profile: ReturnType<typeof getCarMaterialFinishProfile>,
+  isSoftwareGl: boolean,
+): THREE.Material {
+  const std = srcMat as THREE.MeshStandardMaterial & Partial<THREE.MeshPhysicalMaterial>;
+  if (isSoftwareGl || profile.clearcoat <= 0) {
+    if ('envMapIntensity' in std) {
+      std.envMapIntensity = profile.envMapIntensity;
+    }
+    if ((std as THREE.MeshPhysicalMaterial).isMeshPhysicalMaterial) {
+      std.clearcoat = profile.clearcoat;
+      std.clearcoatRoughness = profile.clearcoatRoughness;
+    }
+    srcMat.needsUpdate = true;
+    return srcMat;
+  }
+
+  if ((std as THREE.MeshPhysicalMaterial).isMeshPhysicalMaterial) {
+    const phys = std as THREE.MeshPhysicalMaterial;
+    phys.clearcoat = Math.max(phys.clearcoat ?? 0, profile.clearcoat);
+    phys.clearcoatRoughness = Math.min(phys.clearcoatRoughness ?? 1, profile.clearcoatRoughness);
+    phys.envMapIntensity = profile.envMapIntensity;
+    phys.ior = profile.ior;
+    phys.reflectivity = profile.reflectivity;
+    phys.needsUpdate = true;
+    return phys;
+  }
+
+  if (!std.isMeshStandardMaterial) {
+    return srcMat;
+  }
+
+  const phys = new THREE.MeshPhysicalMaterial({
+    name: std.name,
+    color: std.color.clone(),
+    map: std.map,
+    lightMap: std.lightMap,
+    lightMapIntensity: std.lightMapIntensity,
+    aoMap: std.aoMap,
+    aoMapIntensity: std.aoMapIntensity,
+    emissive: std.emissive.clone(),
+    emissiveIntensity: std.emissiveIntensity,
+    emissiveMap: std.emissiveMap,
+    bumpMap: std.bumpMap,
+    bumpScale: std.bumpScale,
+    normalMap: std.normalMap,
+    normalMapType: std.normalMapType,
+    normalScale: std.normalScale?.clone(),
+    roughness: std.roughness,
+    roughnessMap: std.roughnessMap,
+    metalness: std.metalness,
+    metalnessMap: std.metalnessMap,
+    alphaMap: std.alphaMap,
+    alphaTest: std.alphaTest,
+    transparent: std.transparent,
+    opacity: std.opacity,
+    depthWrite: std.depthWrite,
+    depthTest: std.depthTest,
+    side: std.side,
+    vertexColors: std.vertexColors,
+    envMap: std.envMap,
+    envMapIntensity: profile.envMapIntensity,
+    clearcoat: profile.clearcoat,
+    clearcoatRoughness: profile.clearcoatRoughness,
+    ior: profile.ior,
+    reflectivity: profile.reflectivity,
+    flatShading: std.flatShading,
+    wireframe: std.wireframe,
+  });
+  phys.userData = { ...std.userData, sharedCustomMat: true };
+  return phys;
+}
+
 function stripFloorPlanesAndTuneMaterials(model: THREE.Object3D, isSoftwareGl: boolean): void {
   model.updateMatrixWorld(true);
   const meshBox = new THREE.Box3();
   const meshSize = new THREE.Vector3();
   const toStrip: THREE.Mesh[] = [];
-  const candidateMeshes: Array<{ mesh: THREE.Mesh; size: THREE.Vector3; maxHoriz: number; names: string }> = [];
+  const candidateMeshes: Array<{ mesh: THREE.Mesh; size: THREE.Vector3; names: string }> = [];
 
   model.traverse((obj) => {
     if ((obj as THREE.Mesh).isMesh) {
@@ -353,30 +467,34 @@ function stripFloorPlanesAndTuneMaterials(model: THREE.Object3D, isSoftwareGl: b
       candidateMeshes.push({
         mesh: m,
         size: meshSize.clone(),
-        maxHoriz: Math.max(meshSize.x, meshSize.z),
         names: combinedNames,
       });
     }
   });
 
-  // Compute proportional reference span so giant cm-scale car bodies aren't mistaken for floor planes
-  const sortedHoriz = candidateMeshes
-    .map((entry) => entry.maxHoriz)
-    .filter((v) => v > 0)
-    .sort((a, b) => a - b);
-  const p75Horiz =
-    sortedHoriz.length > 0 ? sortedHoriz[Math.floor((sortedHoriz.length - 1) * 0.75)] : 4.5;
-  const floorCutHoriz = Math.max(5.8, p75Horiz * 1.38);
+  const { maxBodyHoriz, maxBodyHeight } = computeBodyReferenceDimensions(
+    candidateMeshes.map((entry) => ({
+      sizeX: entry.size.x,
+      sizeY: entry.size.y,
+      sizeZ: entry.size.z,
+    })),
+  );
+
+  // Deduplicate upgraded materials per model instance so shared material buckets keep batching
+  const upgradedMaterialCache = new Map<THREE.Material, THREE.Material>();
 
   for (const entry of candidateMeshes) {
     const m = entry.mesh;
     const s = entry.size;
     if (
-      entry.maxHoriz > floorCutHoriz ||
-      (s.y < p75Horiz * 0.032 && entry.maxHoriz > Math.max(5.0, p75Horiz * 1.18)) ||
-      (/shadow|ground|floor|backdrop/i.test(entry.names) &&
-        s.y < p75Horiz * 0.08 &&
-        entry.maxHoriz > p75Horiz * 0.9)
+      isFloorOrBackdropPlaneMesh({
+        names: entry.names,
+        sizeX: s.x,
+        sizeY: s.y,
+        sizeZ: s.z,
+        maxBodyHoriz,
+        maxBodyHeight,
+      })
     ) {
       m.visible = false;
       m.userData.strippedFloor = true;
@@ -391,9 +509,11 @@ function stripFloorPlanesAndTuneMaterials(model: THREE.Object3D, isSoftwareGl: b
     m.castShadow = !isSoftwareGl && scaledRadius >= 0.25;
     m.receiveShadow = true;
 
-    const mats = m.material ? (Array.isArray(m.material) ? m.material : [m.material]) : [];
-    for (const mat of mats) {
-      if (!mat) continue;
+    const processMat = (mat: THREE.Material): THREE.Material => {
+      if (!mat) return mat;
+      const existing = upgradedMaterialCache.get(mat);
+      if (existing) return existing;
+
       mat.userData.sharedCustomMat = true;
       const std = mat as THREE.MeshPhysicalMaterial;
       const classified = classifyCarMaterialState({
@@ -411,16 +531,36 @@ function stripFloorPlanesAndTuneMaterials(model: THREE.Object3D, isSoftwareGl: b
       if ('transmission' in std && std.transmission > 0) {
         std.transmission = 0;
       }
+
+      const profile = getCarMaterialFinishProfile({
+        name: mat.name || '',
+        transparent: classified.transparent,
+        roughness: classified.roughness,
+        metalness: classified.metalness,
+        hasMap: Boolean(std.map),
+        hasRoughnessMap: Boolean(std.roughnessMap),
+        hasMetalnessMap: Boolean(std.metalnessMap),
+      });
+
       mat.transparent = classified.transparent;
       mat.depthWrite = classified.depthWrite;
       mat.opacity = classified.opacity;
       mat.alphaTest = Math.max(mat.alphaTest || 0, classified.alphaTest);
-      if ('roughness' in std) std.roughness = classified.roughness;
-      if ('metalness' in std) std.metalness = classified.metalness;
-      if ('envMapIntensity' in std) {
-        std.envMapIntensity = 1.3;
+      if ('roughness' in std) std.roughness = profile.roughness;
+      if ('metalness' in std) std.metalness = profile.metalness;
+
+      const tuned = upgradeCarMaterialToPhysical(mat, profile, isSoftwareGl);
+      upgradedMaterialCache.set(mat, tuned);
+      if (tuned !== mat) {
+        mat.dispose();
       }
-      mat.needsUpdate = true;
+      return tuned;
+    };
+
+    if (Array.isArray(m.material)) {
+      m.material = m.material.map((mat) => processMat(mat));
+    } else if (m.material) {
+      m.material = processMat(m.material);
     }
   }
 
@@ -808,6 +948,10 @@ const TEXTURE_SLOTS = [
 ] as const;
 
 export function warmUpModelTextures(proto: THREE.Object3D, renderer: THREE.WebGLRenderer): void {
+  const maxAniso =
+    typeof renderer.capabilities?.getMaxAnisotropy === 'function'
+      ? Math.min(8, Math.max(1, renderer.capabilities.getMaxAnisotropy()))
+      : 4;
   proto.traverse((obj) => {
     if ((obj as THREE.Mesh).isMesh && obj.visible) {
       const m = obj as THREE.Mesh;
@@ -819,12 +963,43 @@ export function warmUpModelTextures(proto: THREE.Object3D, renderer: THREE.WebGL
           const tex = record[slot] as THREE.Texture | undefined;
           if (tex && tex.isTexture && !tex.userData._gpuInited) {
             tex.userData._gpuInited = true;
+            if ((tex.anisotropy ?? 1) < maxAniso) {
+              tex.anisotropy = maxAniso;
+              tex.needsUpdate = true;
+            }
             renderer.initTexture(tex);
           }
         }
       }
     }
   });
+}
+
+async function fetchDiscoveredCatalogVehicles(): Promise<Array<{ id: string; glbUrl: string }>> {
+  if (typeof fetch === 'undefined') return [];
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timeoutId =
+    typeof window !== 'undefined' && controller
+      ? window.setTimeout(() => controller.abort(), 1500)
+      : null;
+  try {
+    const res = await fetch('/api/models/catalog', {
+      credentials: 'same-origin',
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as { items?: ProjectGlbCatalogItem[] };
+    const items = Array.isArray(data?.items) ? data.items : [];
+    return items
+      .filter((item) => item?.category === 'vehicles' && typeof item.glbUrl === 'string')
+      .map((item) => ({ id: item.id, glbUrl: item.glbUrl }));
+  } catch {
+    return [];
+  } finally {
+    if (timeoutId !== null && typeof window !== 'undefined') {
+      window.clearTimeout(timeoutId);
+    }
+  }
 }
 
 export async function preloadStartupAssets(
@@ -840,14 +1015,8 @@ export async function preloadStartupAssets(
     playerModelId && getCarModelSpec(playerModelId) ? playerModelId : DEFAULT_MODEL_ID;
   const loadedIds: string[] = [];
 
-  // Preload ALL 15 Garage car models + the selected map's environment elements during startup
-  const allModelIds: string[] = [primaryId];
-  for (const id of botFleetIds) {
-    if (getCarModelSpec(id) && !allModelIds.includes(id)) allModelIds.push(id);
-  }
-  for (const spec of CAR_MODELS) {
-    if (!allModelIds.includes(spec.id)) allModelIds.push(spec.id);
-  }
+  const discoveredVehicles = await fetchDiscoveredCatalogVehicles();
+  const vehicleTargets = collectStartupVehicleTargets(primaryId, botFleetIds, discoveredVehicles);
 
   let envRatio = 0;
   let idbRatio = 0;
@@ -856,10 +1025,10 @@ export async function preloadStartupAssets(
 
   const emitPercent = (overridePct?: number) => {
     let modelsSum = 0;
-    for (const id of allModelIds) {
-      modelsSum += modelRatios.get(id) ?? 0;
+    for (const target of vehicleTargets) {
+      modelsSum += modelRatios.get(target.key) ?? 0;
     }
-    const modelsRatio = allModelIds.length > 0 ? modelsSum / allModelIds.length : 1;
+    const modelsRatio = vehicleTargets.length > 0 ? modelsSum / vehicleTargets.length : 1;
     const raw =
       overridePct ?? 1 + (envRatio * 0.14 + idbRatio * 0.04 + modelsRatio * 0.82) * 99;
     maxPct = Math.max(maxPct, Math.min(100, Math.round(raw)));
@@ -873,23 +1042,35 @@ export async function preloadStartupAssets(
     let cursor = 0;
 
     const worker = async () => {
-      while (cursor < allModelIds.length) {
-        const id = allModelIds[cursor++];
-        const proto = await preloadCarModelById(id, isSoftwareGl, (ratio) => {
-          modelRatios.set(id, ratio);
-          emitPercent();
-        });
-        modelRatios.set(id, 1);
-        if (proto) {
-          onModelReady?.(proto);
-          loadedIds.push(id);
+      while (cursor < vehicleTargets.length) {
+        const target = vehicleTargets[cursor++];
+        if (target.modelId) {
+          const proto = await preloadCarModelById(target.modelId, isSoftwareGl, (ratio) => {
+            modelRatios.set(target.key, ratio);
+            emitPercent();
+          });
+          if (proto) {
+            onModelReady?.(proto);
+            loadedIds.push(target.modelId);
+          }
+        } else {
+          try {
+            await fetchModelBufferWithCache(target.file, (ratio) => {
+              modelRatios.set(target.key, ratio);
+              emitPercent();
+            });
+          } catch (err) {
+            console.warn(`Failed to preload discovered car GLB ${target.file}:`, err);
+          }
         }
+        modelRatios.set(target.key, 1);
         emitPercent();
+        await new Promise((resolve) => window.setTimeout(resolve, 0));
       }
     };
 
     await Promise.all(
-      Array.from({ length: Math.min(concurrency, allModelIds.length) }, () => worker()),
+      Array.from({ length: Math.min(concurrency, vehicleTargets.length) }, () => worker()),
     );
   };
 

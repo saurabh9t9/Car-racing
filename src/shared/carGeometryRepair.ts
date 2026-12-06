@@ -1,11 +1,11 @@
 import * as THREE from 'three';
 
 const GLASS_MAT_PATTERN =
-  /(glass|window|windshield|canopy|visor|clear|specchi|mirror|lamp_?glass|light_?glass)/i;
+  /(glass|window|windshield|canopy|visor|clear|specchi|mirror|lamp_?glass|light_?glass|light_?bar)/i;
 const CUTOUT_MAT_PATTERN =
   /(decal|badge|badging|number|digit|grid|grille|wire|stitch|alpha|sw_decals|lcd|plate|sticker|logo|emblem|sponsor)/i;
 const OPAQUE_OVERRIDE_MAT_PATTERN =
-  /(paint|body|livery|carbon|chassis|mesh_|details|interior|int_|trim|seat|wheel|rim|tyre|tire|disc|brake|misc|rear_light|head_light|exhaust|wing|spoiler)/i;
+  /(paint|body|livery|carbon|chassis|mesh_|details|interior|int_|trim|seat|wheel|rim|tyre|tire|disc|brake|misc|rear_light|head_light|exhaust|wing|spoiler|coloured|phong)/i;
 
 export function classifyCarMaterialState(params: {
   name: string;
@@ -28,12 +28,13 @@ export function classifyCarMaterialState(params: {
   const rawOpacity = Number.isFinite(params.opacity) ? params.opacity : 1;
   const isCutout = CUTOUT_MAT_PATTERN.test(matName) && params.hasMap;
   const isGlassByName = GLASS_MAT_PATTERN.test(matName) && !CUTOUT_MAT_PATTERN.test(matName);
+  const isExplicitOpaquePart = OPAQUE_OVERRIDE_MAT_PATTERN.test(matName);
   const isTransparentPaletteOrMeshGlass =
     params.transparent &&
     params.mapHasTranslucentAlpha === true &&
     !isCutout &&
     params.roughness <= 0.12 &&
-    !/(paint|body|livery|carbon|tyre|tire|seat|alcantara|interior)/i.test(matName);
+    !/(paint|body|livery|carbon|tyre|tire|seat|alcantara|interior|wheel|brake)/i.test(matName);
   const isGlass = isGlassByName || isTransparentPaletteOrMeshGlass;
   const isChromeOrMirror = /(chrome|specchi|mirror)/i.test(matName) || isGlassByName;
 
@@ -60,19 +61,19 @@ export function classifyCarMaterialState(params: {
     if (transparent || rawOpacity < 0.96) {
       transparent = true;
       depthWrite = false;
-      opacity = Math.min(rawOpacity, params.hasMap ? 0.88 : 0.45);
+      opacity = Math.min(rawOpacity < 0.96 ? rawOpacity : 0.48, params.hasMap ? 0.85 : 0.45);
     } else {
       transparent = false;
       depthWrite = true;
       opacity = 1;
     }
-    roughness = Math.min(roughness, 0.14);
+    roughness = Math.min(roughness, 0.12);
     // Prevent omitted metallicFactor=1.0 defaults on glTF glass/palette materials from acting like solid mirrors
-    metalness = Math.min(metalness, 0.26);
+    metalness = Math.min(metalness, 0.24);
   } else if (
     transparent &&
-    params.mapHasTranslucentAlpha !== true &&
-    (rawOpacity >= 0.90 || (rawOpacity >= 0.7 && OPAQUE_OVERRIDE_MAT_PATTERN.test(matName)))
+    ((isExplicitOpaquePart && rawOpacity >= 0.85) ||
+      (params.mapHasTranslucentAlpha !== true && rawOpacity >= 0.9))
   ) {
     // Opaque body/interior materials mistakenly exported with glTF alphaMode=BLEND
     transparent = false;
@@ -88,6 +89,224 @@ export function classifyCarMaterialState(params: {
   }
 
   return { transparent, depthWrite, opacity, alphaTest, roughness, metalness };
+}
+
+export interface MeshExtentEntry {
+  sizeX: number;
+  sizeY: number;
+  sizeZ: number;
+}
+
+/**
+ * Computes car body reference dimensions across non-paper-thin 3D meshes so
+ * cm-scale or unscaled models (e.g. 489cm bodies or 7.3m Formula cars) never
+ * mistake their main body shell for a studio floor plane.
+ */
+export function computeBodyReferenceDimensions(entries: readonly MeshExtentEntry[]): {
+  maxBodyHoriz: number;
+  maxBodyHeight: number;
+} {
+  let maxBodyHoriz = 0;
+  let maxBodyHeight = 0;
+  let fallbackHoriz = 0;
+  let fallbackHeight = 0;
+
+  for (const e of entries) {
+    const horiz = Math.max(e.sizeX, e.sizeZ);
+    if (horiz > fallbackHoriz) fallbackHoriz = horiz;
+    if (e.sizeY > fallbackHeight) fallbackHeight = e.sizeY;
+    // Exclude ultra-thin horizontal sheets (< 4% height-to-span ratio) when finding 3D body reference
+    if (horiz > 0 && e.sizeY >= horiz * 0.04) {
+      if (horiz > maxBodyHoriz) maxBodyHoriz = horiz;
+      if (e.sizeY > maxBodyHeight) maxBodyHeight = e.sizeY;
+    }
+  }
+
+  return {
+    maxBodyHoriz: maxBodyHoriz > 0 ? maxBodyHoriz : Math.max(fallbackHoriz, 1),
+    maxBodyHeight: maxBodyHeight > 0 ? maxBodyHeight : Math.max(fallbackHeight, 0.3),
+  };
+}
+
+/**
+ * Detects studio floor planes, shadow cards, and podiums without ever stripping
+ * full-height car body shells regardless of export scale (cm, mm, or oversized meters).
+ */
+export function isFloorOrBackdropPlaneMesh(params: {
+  names: string;
+  sizeX: number;
+  sizeY: number;
+  sizeZ: number;
+  maxBodyHoriz: number;
+  maxBodyHeight: number;
+}): boolean {
+  const maxHoriz = Math.max(params.sizeX, params.sizeZ);
+  if (maxHoriz <= 0) return false;
+
+  // Any mesh spanning a substantial vertical fraction of the car height is a 3D car part, never a floor sheet
+  if (params.sizeY >= params.maxBodyHeight * 0.16) {
+    return false;
+  }
+
+  const isNamedFloorLike = /(shadow|ground|floor|backdrop|podium|stage|baseplate)/i.test(
+    params.names,
+  );
+  if (
+    isNamedFloorLike &&
+    (params.sizeY < maxHoriz * 0.08 || params.sizeY < params.maxBodyHeight * 0.08) &&
+    maxHoriz > params.maxBodyHoriz * 0.85
+  ) {
+    return true;
+  }
+
+  // Unnamed floor sheets must be BOTH paper-thin vertically AND wider than the 3D car body itself
+  const isPaperThin =
+    params.sizeY < maxHoriz * 0.025 && params.sizeY < params.maxBodyHeight * 0.06;
+  const extendsBeyondBody = maxHoriz > params.maxBodyHoriz * 1.25;
+  return isPaperThin && extendsBeyondBody;
+}
+
+export type CarMaterialFinishKind =
+  | 'glass'
+  | 'rubber'
+  | 'metal'
+  | 'carbon'
+  | 'paint'
+  | 'light'
+  | 'interior'
+  | 'standard';
+
+export interface CarMaterialFinishProfile {
+  kind: CarMaterialFinishKind;
+  clearcoat: number;
+  clearcoatRoughness: number;
+  envMapIntensity: number;
+  roughness: number;
+  metalness: number;
+  ior: number;
+  reflectivity: number;
+}
+
+export function getCarMaterialFinishProfile(params: {
+  name: string;
+  transparent: boolean;
+  roughness: number;
+  metalness: number;
+  hasMap: boolean;
+  hasRoughnessMap?: boolean;
+  hasMetalnessMap?: boolean;
+}): CarMaterialFinishProfile {
+  const n = params.name || '';
+  const r = Number.isFinite(params.roughness) ? params.roughness : 0.5;
+  const m = Number.isFinite(params.metalness) ? params.metalness : 0;
+  const hasMrMap = Boolean(params.hasRoughnessMap || params.hasMetalnessMap);
+
+  if (GLASS_MAT_PATTERN.test(n) || (params.transparent && !CUTOUT_MAT_PATTERN.test(n))) {
+    return {
+      kind: 'glass',
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.04,
+      envMapIntensity: 1.85,
+      roughness: Math.min(r, 0.08),
+      metalness: Math.min(m, 0.22),
+      ior: 1.52,
+      reflectivity: 0.95,
+    };
+  }
+
+  if (/(tire|tyre|rubber|tread)/i.test(n) && !/(rim|wheel_1a|hub|alloy|metal)/i.test(n)) {
+    return {
+      kind: 'rubber',
+      clearcoat: 0,
+      clearcoatRoughness: 0.5,
+      envMapIntensity: 0.65,
+      roughness: hasMrMap ? r : Math.max(r, 0.72),
+      metalness: hasMrMap ? m : Math.min(m, 0.08),
+      ior: 1.48,
+      reflectivity: 0.35,
+    };
+  }
+
+  if (/(head_?light|tail_?light|brake_?light|roof_lights|lights\b)/i.test(n)) {
+    return {
+      kind: 'light',
+      clearcoat: 0.92,
+      clearcoatRoughness: 0.06,
+      envMapIntensity: 1.72,
+      roughness: hasMrMap ? r : Math.min(r, 0.16),
+      metalness: hasMrMap ? m : Math.min(m, 0.35),
+      ior: 1.5,
+      reflectivity: 0.9,
+    };
+  }
+
+  if (/(interior|seat|leather|alcantara|stitch|carpet|cockpit|dash|fabric)/i.test(n)) {
+    return {
+      kind: 'interior',
+      clearcoat: 0,
+      clearcoatRoughness: 0.4,
+      envMapIntensity: 0.85,
+      roughness: hasMrMap ? r : Math.max(r, 0.52),
+      metalness: hasMrMap ? m : Math.min(m, 0.18),
+      ior: 1.45,
+      reflectivity: 0.4,
+    };
+  }
+
+  if (/(carbon)/i.test(n)) {
+    return {
+      kind: 'carbon',
+      clearcoat: 0.72,
+      clearcoatRoughness: 0.14,
+      envMapIntensity: 1.48,
+      roughness: hasMrMap ? r : Math.min(Math.max(r, 0.22), 0.52),
+      metalness: hasMrMap ? m : Math.min(m, 0.42),
+      ior: 1.52,
+      reflectivity: 0.82,
+    };
+  }
+
+  if (/(chrome|rim|alloy|hub|caliper|calliper|disc|disk|brake|exhaust|metal|steel|alu)/i.test(n)) {
+    return {
+      kind: 'metal',
+      clearcoat: 0.38,
+      clearcoatRoughness: 0.12,
+      envMapIntensity: 1.68,
+      roughness: hasMrMap ? r : Math.min(Math.max(r, 0.12), 0.42),
+      metalness: hasMrMap ? m : Math.max(m, 0.62),
+      ior: 1.6,
+      reflectivity: 0.92,
+    };
+  }
+
+  if (
+    /(paint|body|livery|coloured|color|carpaint|coat|chassis|shell|wing|spoiler|fender|hood|bonnet|door|bumper|phong|clearcoat)/i.test(
+      n,
+    ) ||
+    (!CUTOUT_MAT_PATTERN.test(n) && r <= 0.55)
+  ) {
+    return {
+      kind: 'paint',
+      clearcoat: 0.96,
+      clearcoatRoughness: 0.065,
+      envMapIntensity: 1.62,
+      roughness: hasMrMap ? r : r > 0.82 && params.hasMap ? 0.3 : Math.min(r, 0.38),
+      metalness: m,
+      ior: 1.52,
+      reflectivity: 0.92,
+    };
+  }
+
+  return {
+    kind: 'standard',
+    clearcoat: 0,
+    clearcoatRoughness: 0.2,
+    envMapIntensity: 1.28,
+    roughness: r,
+    metalness: m,
+    ior: 1.5,
+    reflectivity: 0.5,
+  };
 }
 
 export interface NormalWindingDiagnostics {

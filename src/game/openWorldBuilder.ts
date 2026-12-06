@@ -11,6 +11,7 @@ import {
   OPEN_WORLD_HIGHWAYS,
   OPEN_WORLD_RAMPS,
   OPEN_WORLD_SIZE,
+  OPEN_WORLD_WATER_CHANNELS,
   OPEN_WORLD_WATER_Y,
   OPEN_WORLD_ZONES,
   sampleOpenWorldSurface,
@@ -925,6 +926,24 @@ export function buildOpenWorldScene(
     return true;
   };
 
+  const isSafeWaterBankSpot = (x: number, z: number, minRoadPad = 12): boolean => {
+    if (Math.abs(x) > 3150 || Math.abs(z) > 3150) return false;
+    const surf = sampleOpenWorldSurface(x, z);
+    if (surf.onRoad) return false;
+    const groundY = getOpenWorldTerrainHeight(x, z);
+    if (groundY < OPEN_WORLD_WATER_Y - 0.55 || groundY > OPEN_WORLD_WATER_Y + 3.2) return false;
+    const probes: Array<[number, number]> = [
+      [x + minRoadPad, z],
+      [x - minRoadPad, z],
+      [x, z + minRoadPad],
+      [x, z - minRoadPad],
+    ];
+    for (let i = 0; i < probes.length; i++) {
+      if (sampleOpenWorldSurface(probes[i][0], probes[i][1]).onRoad) return false;
+    }
+    return true;
+  };
+
   const rand = seededRandom(70007000);
 
   // A. North Alpine Snowy Mountain Rim & West Canyon Terracotta Ridge Perimeter
@@ -1114,6 +1133,56 @@ export function buildOpenWorldScene(
     }
   }
 
+  // Desert Canyon Expedition Outposts (army tents + canyon watchtowers safely off-road)
+  const desertOutposts: Array<[number, number, number]> = [
+    [-2180, 140, 0.4],
+    [-1560, 740, -0.55],
+    [-2540, 920, 1.1],
+    [-1120, -280, -0.8],
+    [-2380, -340, 0.25],
+  ];
+  for (const [ox, oz, rot] of desertOutposts) {
+    if (!isOffRoadSafe(ox, oz, 18)) continue;
+    const oy = getOpenWorldTerrainHeight(ox, oz);
+    pushModel('guard_tower', { x: ox, y: oy, z: oz, rotY: rot, scaleX: 1.05, scaleY: 1.05, scaleZ: 1.05 });
+    const t1x = ox + Math.cos(rot) * 14;
+    const t1z = oz - Math.sin(rot) * 14;
+    if (isOffRoadSafe(t1x, t1z, 12)) {
+      pushModel('army_tent', { x: t1x, y: getOpenWorldTerrainHeight(t1x, t1z), z: t1z, rotY: rot + 0.35, scaleX: 1.12, scaleY: 1.12, scaleZ: 1.12 });
+    }
+    const t2x = ox - Math.cos(rot) * 15;
+    const t2z = oz + Math.sin(rot) * 15;
+    if (isOffRoadSafe(t2x, t2z, 12)) {
+      pushModel('army_tent', { x: t2x, y: getOpenWorldTerrainHeight(t2x, t2z), z: t2z, rotY: rot - 0.4, scaleX: 1.05, scaleY: 1.05, scaleZ: 1.05 });
+    }
+  }
+
+  // Riverfront Stilt Cabins along the Alpine-Canyon River banks
+  const riverChannel = OPEN_WORLD_WATER_CHANNELS[0];
+  if (riverChannel) {
+    for (let i = 1; i < riverChannel.points.length - 1; i++) {
+      const a = riverChannel.points[i];
+      const b = riverChannel.points[i + 1];
+      const mx = (a.x + b.x) * 0.5;
+      const mz = (a.z + b.z) * 0.5;
+      const segDx = b.x - a.x;
+      const segDz = b.z - a.z;
+      const segLen = Math.hypot(segDx, segDz) || 1;
+      const nx = -segDz / segLen;
+      const nz = segDx / segLen;
+      const side = i % 2 === 0 ? 1 : -1;
+      for (const bankDist of [riverChannel.halfWidth - 6, riverChannel.halfWidth + 8]) {
+        const bx = mx + nx * side * bankDist;
+        const bz = mz + nz * side * bankDist;
+        if (!isSafeWaterBankSpot(bx, bz, 12)) continue;
+        const by = getOpenWorldTerrainHeight(bx, bz);
+        const faceWaterYaw = Math.atan2(-nx * side, -nz * side);
+        pushModel('bayou_shack', { x: bx, y: by, z: bz, rotY: faceWaterYaw, scaleX: 1.08, scaleY: 1.08, scaleZ: 1.08 });
+        break;
+      }
+    }
+  }
+
   // D. (3) MARINA: Dense Orthogonal Metropolis City Grid & Waterfront Skyline
   const marinaZone = OPEN_WORLD_ZONES.find((z) => z.id === 'midnight')!;
   const towers: EnvModelId[] = ['skyscraper_a', 'skyscraper_b', 'skyscraper_c', 'building_a'];
@@ -1231,6 +1300,19 @@ export function buildOpenWorldScene(
     const pz = getSouthCoastShoreZ(px) - 32 - rand() * 58;
     if (!isOffRoadSafe(px, pz, 4)) continue;
     pushModel('pink_flamingo', { x: px, y: getOpenWorldTerrainHeight(px, pz), z: pz, rotY: rand() * Math.PI * 2, scaleX: 1.35, scaleY: 1.35, scaleZ: 1.35 });
+  }
+  // Coastal Guard / Lifeguard Lookout Towers & Stilt Boathouses overlooking the South Ocean shoreline
+  for (let i = 0; i < 6; i++) {
+    const px = -380 + i * 440;
+    const pz = getSouthCoastShoreZ(px) - 48;
+    if (isOffRoadSafe(px, pz, 12)) {
+      pushModel('guard_tower', { x: px, y: getOpenWorldTerrainHeight(px, pz), z: pz, rotY: 0, scaleX: 1.02, scaleY: 1.02, scaleZ: 1.02 });
+    }
+    const bx = px + 145;
+    const bz = getSouthCoastShoreZ(bx) - 24;
+    if (isSafeWaterBankSpot(bx, bz, 11)) {
+      pushModel('bayou_shack', { x: bx, y: getOpenWorldTerrainHeight(bx, bz), z: bz, rotY: 0, scaleX: 1.05, scaleY: 1.05, scaleZ: 1.05 });
+    }
   }
   if (isOffRoadSafe(coastZone.centerX + 40, coastZone.centerZ - 10, 12)) {
     pushModel('campus_snack_cart', { x: coastZone.centerX + 40, y: getOpenWorldTerrainHeight(coastZone.centerX + 40, coastZone.centerZ - 10), z: coastZone.centerZ - 10, rotY: 0.4, scaleX: 1.2, scaleY: 1.2, scaleZ: 1.2 });

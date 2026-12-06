@@ -2,6 +2,55 @@ import type { ChassisId, VehicleStats } from './types';
 
 export type CarCategory = 'GT3' | 'GT1' | 'Formula' | 'Touring';
 
+export const GARAGE_CATEGORY_FILTERS = [
+  'All',
+  'Formula',
+  'Lamborghini',
+  'McLaren',
+  'Koenigsegg',
+  'Pagani',
+  'BMW',
+  'Audi',
+  'GT & Patrol',
+] as const;
+
+export type GarageCategoryFilter = (typeof GARAGE_CATEGORY_FILTERS)[number];
+
+export function matchesGarageCategoryFilter(
+  spec: CarModelSpec,
+  filter: GarageCategoryFilter,
+): boolean {
+  if (filter === 'All') return true;
+  if (filter === 'Formula') return spec.category === 'Formula';
+  const brand = spec.brand.toUpperCase();
+  switch (filter) {
+    case 'Lamborghini':
+      return brand === 'LAMBORGHINI';
+    case 'McLaren':
+      return brand === 'MCLAREN';
+    case 'Koenigsegg':
+      return brand === 'KOENIGSEGG';
+    case 'Pagani':
+      return brand === 'PAGANI';
+    case 'BMW':
+      return brand.startsWith('BMW');
+    case 'Audi':
+      return brand.startsWith('AUDI');
+    case 'GT & Patrol':
+      return (
+        spec.category !== 'Formula' &&
+        brand !== 'LAMBORGHINI' &&
+        brand !== 'MCLAREN' &&
+        brand !== 'KOENIGSEGG' &&
+        brand !== 'PAGANI' &&
+        !brand.startsWith('BMW') &&
+        !brand.startsWith('AUDI')
+      );
+    default:
+      return false;
+  }
+}
+
 export interface CarModelSpec {
   id: string;
   brand: string;
@@ -332,9 +381,433 @@ export const CAR_MODELS: CarModelSpec[] = [
     modifiers: { speed: 0, accel: 1, handling: -1, ram: 4 },
     dashPowerBonus: 5,
   },
+  {
+    id: 'mclaren_w1_2025',
+    brand: 'McLAREN',
+    name: 'McLaren W1',
+    year: '2025',
+    category: 'GT1',
+    file: '/models/2025_mclaren_w1.glb',
+    chassis: 'wedge',
+    primaryColor: '#f97316',
+    accentColor: '#0f172a',
+    baseColorName: 'Papaya Spark',
+    displacement: '3,988 cc',
+    drivetrain: 'MR',
+    power: '1,258 HP / 9,200 rpm',
+    torque: '1,340 Nm / 5,500 rpm',
+    weightKg: 1399,
+    aspiration: 'Hybrid Twin-Turbo V8',
+    summary: 'Ground-effect hybrid hypercar blending blistering Vmax with active aero grip',
+    modifiers: { speed: 3, accel: 2, handling: 1, ram: -2 },
+  },
+  {
+    id: 'koenigsegg_jesko_attack_2023',
+    brand: 'KOENIGSEGG',
+    name: 'Koenigsegg Jesko Attack',
+    year: '2023',
+    category: 'GT1',
+    file: '/models/2023_koenigsegg_jesko_attack.glb',
+    chassis: 'wedge',
+    primaryColor: '#e2e8f0',
+    accentColor: '#22c55e',
+    baseColorName: 'Tang Orange / Carbon',
+    displacement: '5,065 cc',
+    drivetrain: 'MR',
+    power: '1,600 HP / 8,500 rpm',
+    torque: '1,500 Nm / 5,100 rpm',
+    weightKg: 1420,
+    aspiration: 'Twin-Turbo V8',
+    summary: 'High-downforce megacar engineered for ferocious cornering & straightaway punch',
+    modifiers: { speed: 3, accel: 2, handling: 1, ram: -2 },
+  },
+  {
+    id: 'pagani_huayra_r_2025',
+    brand: 'PAGANI',
+    name: 'Pagani Huayra R',
+    year: '2025',
+    category: 'GT1',
+    file: '/models/2025_pagani_huayra_r_20th_asphalt_anniversary.glb',
+    chassis: 'wedge',
+    primaryColor: '#38bdf8',
+    accentColor: '#f8fafc',
+    baseColorName: 'Bianco / Carbon',
+    displacement: '5,980 cc',
+    drivetrain: 'MR',
+    power: '850 HP / 8,250 rpm',
+    torque: '750 Nm / 5,500 rpm',
+    weightKg: 1050,
+    aspiration: 'Naturally Aspirated V12',
+    summary: 'Featherweight 20th Anniversary track V12 screaming to 9,000 rpm apexes',
+    modifiers: { speed: 2, accel: 2, handling: 2, ram: -2 },
+  },
+  {
+    id: 'pagani_imola_2021',
+    brand: 'PAGANI',
+    name: 'Pagani Imola',
+    year: '2021',
+    category: 'GT1',
+    file: '/models/2021_pagani_imola.glb',
+    chassis: 'wedge',
+    primaryColor: '#94a3b8',
+    accentColor: '#ef4444',
+    baseColorName: 'Grigio Silver',
+    displacement: '5,980 cc',
+    drivetrain: 'MR',
+    power: '827 HP / 5,900 rpm',
+    torque: '1,100 Nm / 4,000 rpm',
+    weightKg: 1246,
+    aspiration: 'Twin-Turbo V12',
+    summary: 'Track-honed V12 hyper-GT with massive mid-range torque & poised balance',
+    modifiers: { speed: 2, accel: 2, handling: 1, ram: -1 },
+  },
+  {
+    id: 'mclaren_p1_gtr_2015',
+    brand: 'McLAREN',
+    name: 'McLaren P1 GTR',
+    year: '2015',
+    category: 'GT1',
+    file: '/models/2015_mclaren_p1_gtr.glb',
+    chassis: 'wedge',
+    primaryColor: '#facc15',
+    accentColor: '#15803d',
+    baseColorName: 'Harrods Yellow / Green',
+    displacement: '3,799 cc',
+    drivetrain: 'MR',
+    power: '986 HP / 7,500 rpm',
+    torque: '900 Nm / 4,500 rpm',
+    weightKg: 1440,
+    aspiration: 'Hybrid Twin-Turbo V8',
+    summary: 'Unrestricted track-only P1 with fixed rear wing & instant electric torque',
+    modifiers: { speed: 2, accel: 2, handling: 1, ram: -1 },
+  },
+  {
+    id: 'lamborghini_veneno_2013',
+    brand: 'LAMBORGHINI',
+    name: 'Lamborghini Veneno',
+    year: '2013',
+    category: 'GT1',
+    file: '/models/2013_lamborghini_veneno.glb',
+    chassis: 'wedge',
+    primaryColor: '#475569',
+    accentColor: '#ef4444',
+    baseColorName: 'Metal Grey / Tricolore',
+    displacement: '6,498 cc',
+    drivetrain: 'AWD',
+    power: '740 HP / 8,400 rpm',
+    torque: '690 Nm / 5,500 rpm',
+    weightKg: 1490,
+    aspiration: 'Naturally Aspirated V12',
+    summary: 'Razor-edged AWD V12 prototype with planted launch traction & high Vmax',
+    modifiers: { speed: 2, accel: 2, handling: 0, ram: 0 },
+  },
+  {
+    id: 'pagani_zonda_revolucion_2013',
+    brand: 'PAGANI',
+    name: 'Pagani Zonda Revolucion',
+    year: '2013',
+    category: 'GT1',
+    file: '/models/2013_pagani_zonda_revolucion.glb',
+    chassis: 'wedge',
+    primaryColor: '#1e293b',
+    accentColor: '#3b82f6',
+    baseColorName: 'Exposed Carbon / Blue',
+    displacement: '5,987 cc',
+    drivetrain: 'MR',
+    power: '800 HP / 8,000 rpm',
+    torque: '730 Nm / 5,800 rpm',
+    weightKg: 1070,
+    aspiration: 'Naturally Aspirated V12',
+    summary: 'Carbon-titanium track weapon tuned for razor-sharp high-speed cornering',
+    modifiers: { speed: 2, accel: 1, handling: 2, ram: -2 },
+  },
+  {
+    id: 'koenigsegg_agera_2011',
+    brand: 'KOENIGSEGG',
+    name: 'Koenigsegg Agera',
+    year: '2011',
+    category: 'GT1',
+    file: '/models/2011_koenigsegg_agera.glb',
+    chassis: 'wedge',
+    primaryColor: '#f8fafc',
+    accentColor: '#0f172a',
+    baseColorName: 'Arctic White',
+    displacement: '5,032 cc',
+    drivetrain: 'MR',
+    power: '960 HP / 7,100 rpm',
+    torque: '1,100 Nm / 4,000 rpm',
+    weightKg: 1435,
+    aspiration: 'Twin-Turbo V8',
+    summary: 'Relentless top-speed Swedish hypercar built to dominate long highway runs',
+    modifiers: { speed: 3, accel: 1, handling: 0, ram: -1 },
+  },
+  {
+    id: 'koenigsegg_ccxr_2007',
+    brand: 'KOENIGSEGG',
+    name: 'Koenigsegg CCXR',
+    year: '2007',
+    category: 'GT1',
+    file: '/models/2007_koenigsegg_ccxr.glb',
+    chassis: 'wedge',
+    primaryColor: '#334155',
+    accentColor: '#f97316',
+    baseColorName: 'Gunmetal Carbon',
+    displacement: '4,700 cc',
+    drivetrain: 'MR',
+    power: '1,018 HP / 7,000 rpm',
+    torque: '1,060 Nm / 5,600 rpm',
+    weightKg: 1280,
+    aspiration: 'Twin-Supercharged V8',
+    summary: 'Biofuel megacar delivering raw twin-supercharged top velocity',
+    modifiers: { speed: 3, accel: 1, handling: 0, ram: -1 },
+  },
+  {
+    id: 'lamborghini_centenario_roadster',
+    brand: 'LAMBORGHINI',
+    name: 'Lamborghini Centenario Roadster',
+    year: '2016',
+    category: 'GT1',
+    file: '/models/lamborghini_centenario_roadster_sdc.glb',
+    chassis: 'wedge',
+    primaryColor: '#334155',
+    accentColor: '#facc15',
+    baseColorName: 'Matte Carbon / Giallo',
+    displacement: '6,498 cc',
+    drivetrain: 'AWD',
+    power: '759 HP / 8,500 rpm',
+    torque: '690 Nm / 5,500 rpm',
+    weightKg: 1570,
+    aspiration: 'Naturally Aspirated V12',
+    summary: 'Open-top centennial V12 with rear-wheel steering & balanced AWD punch',
+    modifiers: { speed: 2, accel: 1, handling: 1, ram: 0 },
+  },
+  {
+    id: 'koenigsegg_gemera',
+    brand: 'KOENIGSEGG',
+    name: 'Koenigsegg Gemera',
+    year: '2024',
+    category: 'GT1',
+    file: '/models/free_koenigsegg_gemera.glb',
+    chassis: 'coupe',
+    primaryColor: '#94a3b8',
+    accentColor: '#f59e0b',
+    baseColorName: 'Battleship Grey',
+    displacement: '2,000 cc + Tri-Motor',
+    drivetrain: 'AWD',
+    power: '1,700 HP',
+    torque: '3,500 Nm',
+    weightKg: 1850,
+    aspiration: 'Hybrid Twin-Turbo',
+    summary: 'Four-seat Mega-GT combining monstrous AWD torque with planted body mass',
+    modifiers: { speed: 2, accel: 2, handling: 0, ram: 0 },
+    yawOffset: Math.PI,
+  },
+  {
+    id: 'mclaren_765lt_2022',
+    brand: 'McLAREN',
+    name: 'McLaren 765LT',
+    year: '2022',
+    category: 'GT3',
+    file: '/models/2022_mclaren_765lt.glb',
+    chassis: 'coupe',
+    primaryColor: '#fb923c',
+    accentColor: '#0f172a',
+    baseColorName: 'McLaren Orange',
+    displacement: '3,994 cc',
+    drivetrain: 'MR',
+    power: '755 HP / 7,500 rpm',
+    torque: '800 Nm / 5,500 rpm',
+    weightKg: 1339,
+    aspiration: 'Twin-Turbo V8',
+    summary: 'Longtail street-track weapon with explosive gearing & crisp turn-in',
+    modifiers: { speed: 2, accel: 2, handling: 1, ram: -1 },
+  },
+  {
+    id: 'mclaren_p1_2014',
+    brand: 'McLAREN',
+    name: 'McLaren P1',
+    year: '2014',
+    category: 'GT3',
+    file: '/models/mclaren_p1.glb',
+    chassis: 'coupe',
+    primaryColor: '#f59e0b',
+    accentColor: '#1e293b',
+    baseColorName: 'Volcano Yellow',
+    displacement: '3,799 cc',
+    drivetrain: 'MR',
+    power: '903 HP / 7,500 rpm',
+    torque: '900 Nm / 4,000 rpm',
+    weightKg: 1490,
+    aspiration: 'Hybrid Twin-Turbo V8',
+    summary: 'Hybrid hyper-coupe pairing instant IPAS boost with fluid chassis poise',
+    modifiers: { speed: 2, accel: 2, handling: 1, ram: -1 },
+  },
+  {
+    id: 'lamborghini_aventador',
+    brand: 'LAMBORGHINI',
+    name: 'Lamborghini Aventador',
+    year: '2018',
+    category: 'GT3',
+    file: '/models/lamborghini_aventador.glb',
+    chassis: 'coupe',
+    primaryColor: '#eab308',
+    accentColor: '#111827',
+    baseColorName: 'Giallo Orion',
+    displacement: '6,498 cc',
+    drivetrain: 'AWD',
+    power: '730 HP / 8,400 rpm',
+    torque: '690 Nm / 5,500 rpm',
+    weightKg: 1575,
+    aspiration: 'Naturally Aspirated V12',
+    summary: 'Signature V12 flagship delivering fierce AWD launches & solid high-speed grip',
+    modifiers: { speed: 2, accel: 1, handling: 1, ram: 0 },
+  },
+  {
+    id: 'lamborghini_huracan',
+    brand: 'LAMBORGHINI',
+    name: 'Lamborghini Huracan',
+    year: '2020',
+    category: 'GT3',
+    file: '/models/lamborghini_huracan.glb',
+    chassis: 'coupe',
+    primaryColor: '#22c55e',
+    accentColor: '#0f172a',
+    baseColorName: 'Verde Mantis',
+    displacement: '5,204 cc',
+    drivetrain: 'AWD',
+    power: '630 HP / 8,000 rpm',
+    torque: '600 Nm / 6,500 rpm',
+    weightKg: 1422,
+    aspiration: 'Naturally Aspirated V10',
+    summary: 'Agile V10 supercar built for sweeping canyon curves & crisp throttle balance',
+    modifiers: { speed: 1, accel: 2, handling: 2, ram: -1 },
+    yawOffset: Math.PI,
+  },
+  {
+    id: 'mclaren_mp421_2006',
+    brand: 'McLAREN',
+    name: 'McLaren MP4-21',
+    year: '2006',
+    category: 'Formula',
+    file: '/models/2006_mclaren_mp421.glb',
+    chassis: 'wedge',
+    primaryColor: '#cbd5e1',
+    accentColor: '#dc2626',
+    baseColorName: 'Chrome Silver / Red',
+    displacement: '2,398 cc',
+    drivetrain: 'MR',
+    power: '755 HP / 19,000 rpm',
+    torque: '295 Nm / 16,000 rpm',
+    weightKg: 605,
+    aspiration: 'Naturally Aspirated V8',
+    summary: '19,000 rpm chrome-arrow Formula racer with razor-sharp apex agility',
+    modifiers: { speed: 2, accel: 2, handling: 2, ram: -3 },
+  },
+  {
+    id: 'mclaren_mp45_1989',
+    brand: 'McLAREN',
+    name: 'McLaren MP4/5 Honda',
+    year: '1989',
+    category: 'Formula',
+    file: '/models/mclaren_mp45_formula_one.glb',
+    chassis: 'wedge',
+    primaryColor: '#f8fafc',
+    accentColor: '#dc2626',
+    baseColorName: 'Marlboro White / Red',
+    displacement: '3,493 cc',
+    drivetrain: 'MR',
+    power: '685 HP / 13,000 rpm',
+    torque: '410 Nm / 10,800 rpm',
+    weightKg: 505,
+    aspiration: 'Naturally Aspirated V10',
+    summary: 'Featherweight 505 kg V10 grand prix icon with explosive corner speed',
+    modifiers: { speed: 2, accel: 1, handling: 3, ram: -3 },
+  },
+  {
+    id: 'lamborghini_urus_2019',
+    brand: 'LAMBORGHINI',
+    name: 'Lamborghini Urus',
+    year: '2019',
+    category: 'Touring',
+    file: '/models/2019_lamborghini_urus.glb',
+    chassis: 'bruiser',
+    primaryColor: '#facc15',
+    accentColor: '#1e293b',
+    baseColorName: 'Giallo Auge',
+    displacement: '3,996 cc',
+    drivetrain: 'AWD',
+    power: '641 HP / 6,000 rpm',
+    torque: '850 Nm / 2,250 rpm',
+    weightKg: 2197,
+    aspiration: 'Twin-Turbo V8',
+    summary: 'Super-SUV bruiser built for desert off-road dunes & heavy ram takedowns',
+    modifiers: { speed: 0, accel: 2, handling: -1, ram: 4 },
+    dashPowerBonus: 5,
+  },
+  {
+    id: 'police_interceptor',
+    brand: 'INTERCEPTOR',
+    name: 'Highway Patrol Cruiser',
+    year: '2011',
+    category: 'Touring',
+    file: '/models/police_car.glb',
+    chassis: 'bruiser',
+    primaryColor: '#0f172a',
+    accentColor: '#f8fafc',
+    baseColorName: 'Black & White Patrol',
+    displacement: '4,601 cc',
+    drivetrain: 'FR',
+    power: '360 HP / 5,500 rpm',
+    torque: '460 Nm / 4,200 rpm',
+    weightKg: 1850,
+    aspiration: 'Naturally Aspirated V8',
+    summary: 'Reinforced pursuit cruiser engineered for PIT maneuvers & open-world patrol',
+    modifiers: { speed: 0, accel: 1, handling: 0, ram: 4 },
+    dashPowerBonus: 4.5,
+  },
 ];
 
 export function getCarModelSpec(modelId?: string): CarModelSpec | undefined {
   if (!modelId) return undefined;
   return CAR_MODELS.find((m) => m.id === modelId);
 }
+
+export interface StartupVehicleTarget {
+  key: string;
+  modelId?: string;
+  file: string;
+}
+
+export function collectStartupVehicleTargets(
+  primaryModelId: string | undefined,
+  botFleetIds: readonly string[],
+  discoveredVehicles: readonly { id: string; glbUrl: string }[] = [],
+): StartupVehicleTarget[] {
+  const primaryId =
+    primaryModelId && getCarModelSpec(primaryModelId) ? primaryModelId : DEFAULT_MODEL_ID;
+  const targets: StartupVehicleTarget[] = [];
+  const seenIds = new Set<string>();
+  const seenFiles = new Set<string>();
+
+  const pushCatalogSpec = (id: string) => {
+    const spec = getCarModelSpec(id);
+    if (!spec || seenIds.has(spec.id)) return;
+    seenIds.add(spec.id);
+    seenFiles.add(spec.file.toLowerCase());
+    targets.push({ key: spec.id, modelId: spec.id, file: spec.file });
+  };
+
+  pushCatalogSpec(primaryId);
+  for (const id of botFleetIds) pushCatalogSpec(id);
+  for (const spec of CAR_MODELS) pushCatalogSpec(spec.id);
+
+  for (const item of discoveredVehicles) {
+    const cleanUrl = item.glbUrl.trim();
+    if (!cleanUrl || seenFiles.has(cleanUrl.toLowerCase())) continue;
+    seenFiles.add(cleanUrl.toLowerCase());
+    targets.push({ key: item.id || cleanUrl, file: cleanUrl });
+  }
+
+  return targets;
+}
+

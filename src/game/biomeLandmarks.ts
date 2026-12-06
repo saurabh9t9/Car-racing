@@ -158,67 +158,86 @@ export function buildBiomeLandmarksAndInfra(opts: {
   });
 
   if (infra.tireStacks.length > 0) {
-    const tireRubberGeo = trackRes(new THREE.TorusGeometry(0.42, 0.19, 8, 14));
-    const tireRubberMat = trackRes(
-      new THREE.MeshStandardMaterial({ color: 0x181b22, roughness: 0.86, metalness: 0.08 }),
-    );
-    const tireCapGeo = trackRes(new THREE.CylinderGeometry(0.44, 0.44, 0.14, 12));
-    const tireCapMat = trackRes(
-      new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.52, metalness: 0.06 }),
-    );
+    const tyreAsset = getEnvAsset('tyre_barrier');
+    if (tyreAsset && tyreAsset.parts.length > 0) {
+      const transforms: EnvRingTransform[] = infra.tireStacks.map((ts) => ({
+        x: ts.x,
+        y: sampleTrackSurfaceElevation(ts.x, ts.z, track),
+        z: ts.z,
+        yaw: ts.yaw + (ts.side > 0 ? Math.PI * 0.5 : -Math.PI * 0.5),
+        scaleX: 1,
+        scaleY: 1,
+        scaleZ: 1,
+        tintHex: 0xffffff,
+      }));
+      addInstancedEnvRing({
+        root,
+        modelId: 'tyre_barrier',
+        transforms,
+      });
+    } else {
+      const tireRubberGeo = trackRes(new THREE.TorusGeometry(0.42, 0.19, 8, 14));
+      const tireRubberMat = trackRes(
+        new THREE.MeshStandardMaterial({ color: 0x181b22, roughness: 0.86, metalness: 0.08 }),
+      );
+      const tireCapGeo = trackRes(new THREE.CylinderGeometry(0.44, 0.44, 0.14, 12));
+      const tireCapMat = trackRes(
+        new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.52, metalness: 0.06 }),
+      );
 
-    const perStack = 6;
-    const totalTires = infra.tireStacks.length * perStack;
-    const rubberInst = new THREE.InstancedMesh(tireRubberGeo, tireRubberMat, totalTires);
-    const capInst = new THREE.InstancedMesh(tireCapGeo, tireCapMat, totalTires);
-    rubberInst.castShadow = false;
-    rubberInst.receiveShadow = true;
+      const perStack = 6;
+      const totalTires = infra.tireStacks.length * perStack;
+      const rubberInst = new THREE.InstancedMesh(tireRubberGeo, tireRubberMat, totalTires);
+      const capInst = new THREE.InstancedMesh(tireCapGeo, tireCapMat, totalTires);
+      rubberInst.castShadow = false;
+      rubberInst.receiveShadow = true;
 
-    const dummy = new THREE.Object3D();
-    const localOffsets: Array<[number, number, number, number]> = [
-      [0, 0.22, -1.1, 0xe11d48],
-      [0, 0.22, 0, 0xf8fafc],
-      [0, 0.22, 1.1, 0xe11d48],
-      [0, 0.62, -0.55, 0xf8fafc],
-      [0, 0.62, 0.55, 0xe11d48],
-      [0, 1.0, 0, 0xf8fafc],
-    ];
-    const col = new THREE.Color();
-    const mGroup = new THREE.Matrix4();
-    const mLocal = new THREE.Matrix4();
-    const parentObj = new THREE.Object3D();
-    let idx = 0;
+      const dummy = new THREE.Object3D();
+      const localOffsets: Array<[number, number, number, number]> = [
+        [0, 0.22, -1.1, 0xe11d48],
+        [0, 0.22, 0, 0xf8fafc],
+        [0, 0.22, 1.1, 0xe11d48],
+        [0, 0.62, -0.55, 0xf8fafc],
+        [0, 0.62, 0.55, 0xe11d48],
+        [0, 1.0, 0, 0xf8fafc],
+      ];
+      const col = new THREE.Color();
+      const mGroup = new THREE.Matrix4();
+      const mLocal = new THREE.Matrix4();
+      const parentObj = new THREE.Object3D();
+      let idx = 0;
 
-    for (const ts of infra.tireStacks) {
-      const sy = sampleTrackSurfaceElevation(ts.x, ts.z, track);
-      parentObj.position.set(ts.x, sy, ts.z);
-      parentObj.rotation.set(0, ts.yaw, 0);
-      parentObj.scale.set(1, 1, 1);
-      parentObj.updateMatrix();
-      mGroup.copy(parentObj.matrix);
+      for (const ts of infra.tireStacks) {
+        const sy = sampleTrackSurfaceElevation(ts.x, ts.z, track);
+        parentObj.position.set(ts.x, sy, ts.z);
+        parentObj.rotation.set(0, ts.yaw, 0);
+        parentObj.scale.set(1, 1, 1);
+        parentObj.updateMatrix();
+        mGroup.copy(parentObj.matrix);
 
-      for (const [lx, ly, lz, hex] of localOffsets) {
-        dummy.position.set(lx, ly, lz);
-        dummy.rotation.set(Math.PI * 0.5, 0, 0);
-        dummy.scale.set(1, 1, 1);
-        dummy.updateMatrix();
-        mLocal.multiplyMatrices(mGroup, dummy.matrix);
-        rubberInst.setMatrixAt(idx, mLocal);
+        for (const [lx, ly, lz, hex] of localOffsets) {
+          dummy.position.set(lx, ly, lz);
+          dummy.rotation.set(Math.PI * 0.5, 0, 0);
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          mLocal.multiplyMatrices(mGroup, dummy.matrix);
+          rubberInst.setMatrixAt(idx, mLocal);
 
-        dummy.rotation.set(0, 0, 0);
-        dummy.updateMatrix();
-        mLocal.multiplyMatrices(mGroup, dummy.matrix);
-        capInst.setMatrixAt(idx, mLocal);
-        capInst.setColorAt(idx, col.setHex(hex));
-        idx++;
+          dummy.rotation.set(0, 0, 0);
+          dummy.updateMatrix();
+          mLocal.multiplyMatrices(mGroup, dummy.matrix);
+          capInst.setMatrixAt(idx, mLocal);
+          capInst.setColorAt(idx, col.setHex(hex));
+          idx++;
+        }
       }
+      rubberInst.instanceMatrix.needsUpdate = true;
+      capInst.instanceMatrix.needsUpdate = true;
+      if (capInst.instanceColor) capInst.instanceColor.needsUpdate = true;
+      rubberInst.computeBoundingSphere();
+      capInst.computeBoundingSphere();
+      root.add(rubberInst, capInst);
     }
-    rubberInst.instanceMatrix.needsUpdate = true;
-    capInst.instanceMatrix.needsUpdate = true;
-    if (capInst.instanceColor) capInst.instanceColor.needsUpdate = true;
-    rubberInst.computeBoundingSphere();
-    capInst.computeBoundingSphere();
-    root.add(rubberInst, capInst);
   }
 
   if (infra.marshalPosts.length > 0) {
@@ -623,6 +642,12 @@ export function buildBiomeLandmarksAndInfra(opts: {
     if (landSpots[1]) {
       placePinwheelAt(landSpots[1].x, landSpots[1].z, landSpots[1].yaw, 1.0);
     }
+    if (landSpots[2]) {
+      placeHeroModel('guard_tower', landSpots[2].x, 0, landSpots[2].z, landSpots[2].yaw, 1.05);
+    }
+    if (landSpots[3]) {
+      placeHeroModel('bayou_shack', landSpots[3].x, -0.35, landSpots[3].z, landSpots[3].yaw, 1.05);
+    }
 
     // Scenic Corten Pedestrian Bridge framing an outer bay inlet
     if (Number.isFinite(seaInnerRadius)) {
@@ -890,21 +915,13 @@ export function buildBiomeLandmarksAndInfra(opts: {
     if (waterPockets[0]) {
       const wp = waterPockets[0];
       placeHeroModel('campus_bridge', wp.x, 0.35, wp.z, 0.42, Math.min(0.62, (wp.radius * 2) / 110));
+      placeHeroModel('bayou_shack', wp.x + wp.radius * 0.85, -0.45, wp.z - wp.radius * 0.5, 0.8, 1.0);
     }
   } else if (theme === 'sunset') {
     // Natural Red-Rock Canyon Stone Archway + Desert Pit Fuel Canopy + Corten Overlook Span
     const redRockMat = trackRes(
       new THREE.MeshStandardMaterial({ color: 0x9c482d, roughness: 0.92, metalness: 0.02 }),
     );
-    const neonTrimMat = trackRes(
-      new THREE.MeshStandardMaterial({
-        color: 0xfb923c,
-        emissive: 0xff6b1a,
-        emissiveIntensity: 1.25,
-        roughness: 0.3,
-      }),
-    );
-    emissiveMats.push(neonTrimMat);
 
     if (landSpots[0]) {
       const archSpot = landSpots[0];
@@ -927,29 +944,12 @@ export function buildBiomeLandmarksAndInfra(opts: {
 
     if (landSpots[1]) {
       const outpostSpot = landSpots[1];
-      const outpost = new THREE.Group();
-      outpost.position.set(outpostSpot.x, 0, outpostSpot.z);
-      outpost.rotation.y = outpostSpot.yaw;
-
-      const metalMat = trackRes(
-        new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.55, metalness: 0.45 }),
-      );
-      const canopyMat = trackRes(
-        new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.5, metalness: 0.1 }),
-      );
-      const cabin = new THREE.Mesh(trackRes(new THREE.BoxGeometry(6.8, 3.4, 5.2)), canopyMat);
-      cabin.position.set(0, 1.7, -3.6);
-      const roof = new THREE.Mesh(trackRes(new THREE.BoxGeometry(11.6, 0.8, 6.4)), canopyMat);
-      roof.position.set(0, 5.4, 0.5);
-      const neonStrip = new THREE.Mesh(trackRes(new THREE.BoxGeometry(11.8, 0.35, 6.6)), neonTrimMat);
-      neonStrip.position.set(0, 5.4, 0.5);
-      for (const px of [-4.4, 4.4]) {
-        const col = new THREE.Mesh(trackRes(new THREE.CylinderGeometry(0.28, 0.32, 5.2, 8)), metalMat);
-        col.position.set(px, 2.6, 2.1);
-        outpost.add(col);
-      }
-      outpost.add(cabin, roof, neonStrip);
-      root.add(outpost);
+      placeHeroModel('guard_tower', outpostSpot.x, 0, outpostSpot.z, outpostSpot.yaw, 1.05);
+      placeHeroModel('army_tent', outpostSpot.x + 11, 0, outpostSpot.z + 5, outpostSpot.yaw + 0.3, 1.08);
+      placeHeroModel('army_tent', outpostSpot.x - 10, 0, outpostSpot.z + 7, outpostSpot.yaw - 0.35, 1.02);
+    }
+    if (landSpots[2]) {
+      placeHeroModel('army_tent', landSpots[2].x, 0, landSpots[2].z, landSpots[2].yaw, 1.1);
     }
 
     const sunsetArchSpot = archSpots.find(

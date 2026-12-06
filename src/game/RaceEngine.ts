@@ -72,7 +72,9 @@ import {
 import {
   getCachedCarModelById,
   getCachedCustomCar,
+  initCustomModelKtx2Support,
   preloadCarModelById,
+  preloadRemainingFleetInBackground,
   preloadStartupAssets,
   reportBackgroundFrameMs,
   warmUpModelTextures,
@@ -81,6 +83,7 @@ import {
 } from './customModels';
 import {
   getGaragePaddockTexture,
+  initEnvKtx2Support,
   isEnvironmentPreloaded,
   isOpenWorldAssetsPreloaded,
   preloadEnvironmentAssets,
@@ -304,6 +307,8 @@ export class RaceEngine {
     this.renderer.domElement.style.height = '100%';
     this.renderer.domElement.style.touchAction = 'none';
     container.appendChild(this.renderer.domElement);
+    initCustomModelKtx2Support(this.renderer);
+    initEnvKtx2Support(this.renderer);
 
     this.scene = new THREE.Scene();
     this.performanceMonitor = new PerformanceMonitor(onPerformanceUpdate);
@@ -397,9 +402,10 @@ export class RaceEngine {
     playerCar: VehicleConfig,
     onProgress: (info: StartupLoadProgress) => void,
   ): Promise<void> {
-    await preloadStartupAssets(
+    const allCarIds = CAR_MODELS.map((m) => m.id);
+    const loadedIds = await preloadStartupAssets(
       playerCar.modelId,
-      CAR_MODELS.map((m) => m.id),
+      allCarIds,
       this.isSoftwareGl,
       this.currentTrackDef.theme,
       onProgress,
@@ -407,6 +413,13 @@ export class RaceEngine {
     );
     if (this.disposed) return;
     warmUpEnvTextures(this.renderer);
+    void preloadRemainingFleetInBackground(
+      loadedIds,
+      allCarIds,
+      this.isSoftwareGl,
+      () => this.disposed,
+      (proto) => warmUpModelTextures(proto, this.renderer),
+    );
     if (this.mode === 'title') {
       this.loadTrack(this.currentTrackDef, this.currentWeather);
       this.enterTitleMode(playerCar);
@@ -1156,8 +1169,8 @@ for (let y = 4; y < 320; y += step) {
     const missing = ordered.filter((m) => !this.carThumbnails[m.id]);
     if (missing.length === 0) return;
 
-    const width = 192;
-    const height = 110;
+    const width = 240;
+    const height = 138;
     const rt = new THREE.WebGLRenderTarget(width, height, {
       type: THREE.UnsignedByteType,
       depthBuffer: true,

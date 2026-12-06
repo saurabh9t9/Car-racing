@@ -10,9 +10,11 @@ import SlidersHorizontal from 'lucide-react/dist/esm/icons/sliders-horizontal.js
 import {
   CAR_MODELS,
   DEFAULT_MODEL_ID,
+  GARAGE_CATEGORY_FILTERS,
   getCarModelSpec,
-  type CarCategory,
+  matchesGarageCategoryFilter,
   type CarModelSpec,
+  type GarageCategoryFilter,
 } from '../shared/carCatalog';
 import {
   DEFAULT_CAR_CONFIG,
@@ -33,9 +35,6 @@ interface GarageModalProps {
   onClose: () => void;
 }
 
-type CategoryFilter = 'All' | CarCategory;
-
-const CATEGORY_TABS: CategoryFilter[] = ['All', 'GT3', 'GT1', 'Formula', 'Touring'];
 const TIER_ORDER: CarTier[] = ['B', 'A', 'A+', 'S', 'S+'];
 
 const TIER_COLORS: Record<CarTier, string> = {
@@ -73,9 +72,10 @@ export const GarageModal: React.FC<GarageModalProps> = ({
   onStatsBoundsChange,
   onClose,
 }) => {
-  const [category, setCategory] = useState<CategoryFilter>('All');
+  const [category, setCategory] = useState<GarageCategoryFilter>('All');
   const [cardPage, setCardPage] = useState<'specs' | 'tune'>('specs');
   const carouselRef = useRef<HTMLDivElement | null>(null);
+  const categoryBarRef = useRef<HTMLDivElement | null>(null);
   const leftDetailsRef = useRef<HTMLDivElement | null>(null);
   const onStatsBoundsChangeRef = useRef(onStatsBoundsChange);
   onStatsBoundsChangeRef.current = onStatsBoundsChange;
@@ -115,30 +115,48 @@ export const GarageModal: React.FC<GarageModalProps> = ({
     summariesById[activeSpec.id] ?? getCarPerformanceSummary(buildModelConfig(car, activeSpec));
 
   const filteredModels = useMemo(() => {
-    const base =
-      category === 'All' ? [...CAR_MODELS] : CAR_MODELS.filter((m) => m.category === category);
-
+    const base = CAR_MODELS.filter((m) => matchesGarageCategoryFilter(m, category));
     base.sort((a, b) => (summariesById[b.id]?.rating ?? 0) - (summariesById[a.id]?.rating ?? 0));
     return base;
   }, [category, summariesById]);
 
-  const selectedIndex = Math.max(
-    0,
-    filteredModels.findIndex((m) => m.id === activeSpec.id),
-  );
+  const activeFilteredIndex = filteredModels.findIndex((m) => m.id === activeSpec.id);
+  const selectedIndex = Math.max(0, activeFilteredIndex);
 
   const selectModel = (spec: CarModelSpec) => {
     onChangeCar(buildModelConfig(car, spec));
   };
 
+  const handleSelectCategory = (nextCategory: GarageCategoryFilter) => {
+    setCategory(nextCategory);
+    const nextList = CAR_MODELS.filter((m) => matchesGarageCategoryFilter(m, nextCategory));
+    nextList.sort((a, b) => (summariesById[b.id]?.rating ?? 0) - (summariesById[a.id]?.rating ?? 0));
+    if (nextList.length > 0 && !nextList.some((m) => m.id === activeSpec.id)) {
+      selectModel(nextList[0]);
+    }
+  };
+
   useEffect(() => {
     const container = carouselRef.current;
     if (!container) return;
-    const activeEl = container.querySelector<HTMLElement>(`[data-model-id="${activeSpec.id}"]`);
-    if (activeEl) {
-      activeEl.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+    if (activeFilteredIndex >= 0) {
+      const activeEl = container.querySelector<HTMLElement>(`[data-model-id="${activeSpec.id}"]`);
+      if (activeEl) {
+        activeEl.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+        return;
+      }
     }
-  }, [activeSpec.id, category]);
+    container.scrollTo({ left: 0, behavior: 'smooth' });
+  }, [activeSpec.id, activeFilteredIndex, category]);
+
+  useEffect(() => {
+    const bar = categoryBarRef.current;
+    if (!bar) return;
+    const activeTabEl = bar.querySelector<HTMLElement>(`[data-category-tab="${category}"]`);
+    if (activeTabEl) {
+      activeTabEl.scrollIntoView({ behavior: 'smooth', inline: 'nearest', block: 'nearest' });
+    }
+  }, [category]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -148,12 +166,16 @@ export const GarageModal: React.FC<GarageModalProps> = ({
       if (e.code === 'ArrowLeft' || e.code === 'KeyA') {
         e.preventDefault();
         if (filteredModels.length === 0) return;
-        const prevIdx = (selectedIndex - 1 + filteredModels.length) % filteredModels.length;
+        const prevIdx =
+          activeFilteredIndex < 0
+            ? filteredModels.length - 1
+            : (activeFilteredIndex - 1 + filteredModels.length) % filteredModels.length;
         selectModel(filteredModels[prevIdx]);
       } else if (e.code === 'ArrowRight' || e.code === 'KeyD') {
         e.preventDefault();
         if (filteredModels.length === 0) return;
-        const nextIdx = (selectedIndex + 1) % filteredModels.length;
+        const nextIdx =
+          activeFilteredIndex < 0 ? 0 : (activeFilteredIndex + 1) % filteredModels.length;
         selectModel(filteredModels[nextIdx]);
       } else if (e.code === 'Escape') {
         e.preventDefault();
@@ -162,7 +184,7 @@ export const GarageModal: React.FC<GarageModalProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [filteredModels, selectedIndex, onClose]);
+  }, [filteredModels, activeFilteredIndex, onClose]);
 
   const usedPoints = car.stats.speed + car.stats.accel + car.stats.handling + car.stats.ram;
   const remaining = STAT_BUDGET - usedPoints;
@@ -182,7 +204,11 @@ export const GarageModal: React.FC<GarageModalProps> = ({
 
   const nudgeCarousel = (dir: -1 | 1) => {
     if (filteredModels.length === 0) return;
-    const nextIdx = (selectedIndex + dir + filteredModels.length) % filteredModels.length;
+    if (activeFilteredIndex < 0) {
+      selectModel(dir === 1 ? filteredModels[0] : filteredModels[filteredModels.length - 1]);
+      return;
+    }
+    const nextIdx = (activeFilteredIndex + dir + filteredModels.length) % filteredModels.length;
     selectModel(filteredModels[nextIdx]);
   };
 
@@ -253,10 +279,10 @@ export const GarageModal: React.FC<GarageModalProps> = ({
               <div className="font-display text-[clamp(0.85rem,1.35vw,1.15rem)] [@media(max-height:540px)]:text-[10.5px] font-bold text-stone-50 leading-tight drop-shadow">
                 {activeSpec.name} &apos;{shortYear}
               </div>
-              <div className="pt-0.5 [@media(max-height:540px)]:pt-0">
-                <span className="inline-flex items-center px-2.5 [@media(max-height:540px)]:px-1.5 py-0.5 [@media(max-height:540px)]:py-0 rounded-full border border-orange-300/35 bg-[#120d0b]/65 font-mono-num text-[clamp(9px,0.85vw,11px)] [@media(max-height:540px)]:text-[8px] font-semibold text-orange-100">
-                  PR {activeSummary.rating}.00
-                </span>
+              <div className="pt-0.5 [@media(max-height:540px)]:pt-0 flex items-center gap-2 font-mono-num text-[clamp(9.5px,0.9vw,11.5px)] [@media(max-height:540px)]:text-[8.5px] font-semibold text-orange-200 tabular-nums">
+                <span>PR {activeSummary.rating}.00</span>
+                <span aria-hidden="true" className="text-orange-400/50">·</span>
+                <span className="text-stone-300">{activeSummary.tier} Class</span>
               </div>
             </div>
 
@@ -420,24 +446,40 @@ export const GarageModal: React.FC<GarageModalProps> = ({
 
         {/* Bottom Carousel Dock */}
       <div className="shrink-0 space-y-1.5 sm:space-y-2 [@media(max-height:540px)]:space-y-0.5">
-        {/* Category Tabs + Prev/Next Controls */}
-        <div className="pointer-events-auto flex items-center justify-between gap-2">
-          <div className="inline-flex items-center gap-1 p-1 [@media(max-height:540px)]:p-0.5 rounded-sm bg-[#16110e]/90 border border-orange-200/15 overflow-x-auto no-scrollbar min-w-0">
-            {CATEGORY_TABS.map((tab) => {
+        {/* Company & Class Tabs + Prev/Next Controls */}
+        <div className="pointer-events-auto flex items-center justify-between gap-2 sm:gap-3">
+          <div
+            ref={categoryBarRef}
+            data-testid="garage-category-bar"
+            role="tablist"
+            aria-label="Vehicle manufacturers and classes"
+            className="inline-flex items-center gap-1 p-1 [@media(max-height:540px)]:p-0.5 rounded-md bg-[#16110e]/92 border border-orange-200/15 overflow-x-auto no-scrollbar min-w-0 max-w-full scroll-px-2"
+          >
+            {GARAGE_CATEGORY_FILTERS.map((tab, idx) => {
               const active = category === tab;
               return (
-                <button
-                  key={tab}
-                  type="button"
-                  onClick={() => setCategory(tab)}
-                  className={`px-2.5 sm:px-3.5 py-1 [@media(max-height:540px)]:px-2 [@media(max-height:540px)]:py-0.5 rounded-xs text-[10px] sm:text-xs [@media(max-height:540px)]:text-[9px] font-display font-bold uppercase tracking-wider transition-all cursor-pointer shrink-0 active:scale-95 ${
-                    active
-                      ? 'glass-btn-primary text-stone-950'
-                      : 'glass-btn-subtle border-transparent text-stone-300 hover:text-white'
-                  }`}
-                >
-                  {tab}
-                </button>
+                <React.Fragment key={tab}>
+                  {idx === 2 && (
+                    <span
+                      aria-hidden="true"
+                      className="w-px h-4 [@media(max-height:540px)]:h-3 bg-orange-200/20 mx-0.5 shrink-0"
+                    />
+                  )}
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    data-category-tab={tab}
+                    onClick={() => handleSelectCategory(tab)}
+                    className={`min-h-[34px] sm:min-h-[36px] [@media(max-height:540px)]:min-h-[26px] px-3 sm:px-3.5 py-1 [@media(max-height:540px)]:px-2.5 [@media(max-height:540px)]:py-0.5 rounded-sm text-[11px] sm:text-xs [@media(max-height:540px)]:text-[10px] font-display font-bold tracking-wide transition-colors cursor-pointer shrink-0 active:scale-95 whitespace-nowrap ${
+                      active
+                        ? 'glass-btn-primary text-stone-950'
+                        : 'glass-btn-subtle border-transparent text-stone-300 hover:text-white'
+                    }`}
+                  >
+                    {tab}
+                  </button>
+                </React.Fragment>
               );
             })}
           </div>
@@ -447,7 +489,7 @@ export const GarageModal: React.FC<GarageModalProps> = ({
               type="button"
               aria-label="Previous car"
               onClick={() => nudgeCarousel(-1)}
-              className="w-8 h-8 [@media(max-height:540px)]:w-6 [@media(max-height:540px)]:h-6 flex items-center justify-center rounded-sm glass-btn-dark text-stone-200 hover:text-white transition-all cursor-pointer active:scale-95"
+              className="w-9 h-9 sm:w-9 sm:h-9 [@media(max-height:540px)]:w-7 [@media(max-height:540px)]:h-7 flex items-center justify-center rounded-sm glass-btn-dark text-stone-200 hover:text-white transition-colors cursor-pointer active:scale-95"
             >
               <ChevronLeft className="w-4 h-4 [@media(max-height:540px)]:w-3.5 [@media(max-height:540px)]:h-3.5" />
             </button>
@@ -455,7 +497,7 @@ export const GarageModal: React.FC<GarageModalProps> = ({
               type="button"
               aria-label="Next car"
               onClick={() => nudgeCarousel(1)}
-              className="w-8 h-8 [@media(max-height:540px)]:w-6 [@media(max-height:540px)]:h-6 flex items-center justify-center rounded-sm glass-btn-dark text-stone-200 hover:text-white transition-all cursor-pointer active:scale-95"
+              className="w-9 h-9 sm:w-9 sm:h-9 [@media(max-height:540px)]:w-7 [@media(max-height:540px)]:h-7 flex items-center justify-center rounded-sm glass-btn-dark text-stone-200 hover:text-white transition-colors cursor-pointer active:scale-95"
             >
               <ChevronRight className="w-4 h-4 [@media(max-height:540px)]:w-3.5 [@media(max-height:540px)]:h-3.5" />
             </button>
@@ -466,7 +508,7 @@ export const GarageModal: React.FC<GarageModalProps> = ({
         <div
           ref={carouselRef}
           data-testid="garage-car-list"
-          className="pointer-events-auto flex items-stretch gap-2 sm:gap-2.5 overflow-x-auto no-scrollbar py-0.5 [@media(max-height:540px)]:py-0"
+          className="pointer-events-auto flex items-stretch gap-2 sm:gap-2.5 overflow-x-auto no-scrollbar py-0.5 [@media(max-height:540px)]:py-0 scroll-smooth"
         >
           {filteredModels.map((m) => {
             const selected = activeSpec.id === m.id;
@@ -482,7 +524,7 @@ export const GarageModal: React.FC<GarageModalProps> = ({
                 aria-label={`Select ${m.name}`}
                 aria-pressed={selected}
                 onClick={() => selectModel(m)}
-                className={`relative w-[clamp(116px,32vw,196px)] sm:w-[clamp(124px,14.5vw,196px)] h-[clamp(62px,13vh,108px)] [@media(max-height:540px)]:w-[108px] [@media(max-height:540px)]:h-[44px] shrink-0 rounded-sm overflow-hidden text-left transition-all cursor-pointer bg-[#161210]/90 ${
+                className={`relative w-[clamp(124px,34vw,196px)] sm:w-[clamp(136px,15vw,204px)] h-[clamp(66px,13vh,110px)] [@media(max-height:540px)]:w-[116px] [@media(max-height:540px)]:h-[48px] shrink-0 rounded-sm overflow-hidden text-left transition-all cursor-pointer bg-[#161210]/90 ${
                   selected
                     ? 'border-2 border-orange-400 shadow-[0_0_20px_rgba(249,115,22,0.28)]'
                     : 'border border-white/15 hover:border-orange-300/45 opacity-90 hover:opacity-100'
@@ -518,21 +560,24 @@ export const GarageModal: React.FC<GarageModalProps> = ({
                   />
                 )}
 
-                {/* Compact Tier Badge */}
-                <div className="absolute top-1.5 left-1.5 inline-flex items-center px-1.5 py-0.5 rounded-xs bg-black/75 border border-orange-200/15 font-display text-[10px] font-extrabold leading-none">
+                {/* Compact Tier & Brand Metadata */}
+                <div className="absolute top-1.5 left-1.5 [@media(max-height:540px)]:top-1 [@media(max-height:540px)]:left-1 flex items-center gap-1.5 text-[9.5px] [@media(max-height:540px)]:text-[8px] font-display font-bold leading-none drop-shadow">
                   <span className={`px-1 py-0.5 rounded-xs leading-none ${TIER_COLORS[summary.tier]}`}>
                     {summary.tier}
+                  </span>
+                  <span className="text-stone-300/90 tracking-wider uppercase truncate max-w-[92px] [@media(max-height:540px)]:hidden">
+                    {m.brand}
                   </span>
                 </div>
 
                 {/* Bottom Label */}
-                <div className="absolute inset-x-0 bottom-0 px-2 py-1 bg-gradient-to-t from-black/92 via-black/60 to-transparent flex items-end justify-between gap-1">
-                  <span className="font-display text-[10px] sm:text-[11px] font-bold uppercase tracking-wide text-stone-100 truncate">
+                <div className="absolute inset-x-0 bottom-0 px-2 py-1 [@media(max-height:540px)]:px-1.5 [@media(max-height:540px)]:py-0.5 bg-gradient-to-t from-black/92 via-black/65 to-transparent flex items-end justify-between gap-1">
+                  <span className="font-display text-[10px] sm:text-[11px] [@media(max-height:540px)]:text-[9.5px] font-bold tracking-wide text-stone-100 truncate">
                     {m.name}
                   </span>
                   {selected && (
-                    <span className="text-[9px] font-bold uppercase tracking-wider shrink-0 text-orange-400">
-                      ACTIVE
+                    <span className="text-[9px] [@media(max-height:540px)]:text-[8px] font-bold uppercase tracking-wider shrink-0 text-orange-400">
+                      Active
                     </span>
                   )}
                 </div>
@@ -565,9 +610,12 @@ export const GarageModal: React.FC<GarageModalProps> = ({
 
           <div
             data-testid="garage-counter"
-            className="font-mono-num text-[10.5px] sm:text-xs font-semibold tracking-wider text-stone-300 shrink-0"
+            className="font-mono-num text-[10.5px] sm:text-xs font-semibold tracking-wider text-stone-300 shrink-0 tabular-nums"
           >
-            {selectedIndex + 1} OF {filteredModels.length}
+            {category !== 'All' ? `${category.toUpperCase()} · ` : ''}
+            {activeFilteredIndex >= 0
+              ? `${selectedIndex + 1} OF ${filteredModels.length}`
+              : `${filteredModels.length} ${filteredModels.length === 1 ? 'CAR' : 'CARS'}`}
           </div>
         </div>
       </div>

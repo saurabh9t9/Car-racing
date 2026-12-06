@@ -105,12 +105,12 @@ function classifyProjectGlb(relPath: string): {
       description: 'Project race car .GLB asset (compressed Meshopt + WebP)',
     };
   }
-  if (/(barrier_|pylon)/.test(lower)) {
+  if (/(barrier_|pylon|traffic-cone|tyre-barrier)/.test(lower)) {
     return {
       category: 'safety',
       defaultScale: 1,
       footprintRadius: 2.0,
-      description: 'Trackside safety prop .GLB (compressed Meshopt + WebP)',
+      description: 'Trackside safety prop .GLB (compressed Meshopt + WebP/KTX2)',
     };
   }
   if (/(light_post|lamp_pagoda)/.test(lower)) {
