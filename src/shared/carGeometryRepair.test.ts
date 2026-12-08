@@ -149,7 +149,20 @@ test('getCarMaterialFinishProfile applies automotive clearcoat on body paint whi
   });
   assert.equal(tire.kind, 'rubber');
   assert.equal(tire.clearcoat, 0);
-  assert.ok(tire.roughness >= 0.7);
+  assert.ok(tire.roughness >= 0.8);
+  assert.ok(tire.envMapIntensity <= 0.25);
+
+  const interior = getCarMaterialFinishProfile({
+    name: 'Cockpit_Leather_Seat',
+    transparent: false,
+    roughness: 0.3,
+    metalness: 0.15,
+    hasMap: true,
+  });
+  assert.equal(interior.kind, 'interior');
+  assert.equal(interior.clearcoat, 0);
+  assert.ok(interior.roughness >= 0.7);
+  assert.ok(interior.envMapIntensity <= 0.3);
 });
 
 test('repairCarGeometryNormalsAndWinding leaves healthy sphere untouched', () => {

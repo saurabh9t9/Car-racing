@@ -240,64 +240,6 @@ export function buildBiomeLandmarksAndInfra(opts: {
     }
   }
 
-  if (infra.marshalPosts.length > 0) {
-    const steelGeo = trackRes(new THREE.BoxGeometry(1.7, 2.5, 1.7));
-    const steelMat = trackRes(
-      new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.48, metalness: 0.55 }),
-    );
-    const roofGeo = trackRes(new THREE.BoxGeometry(2.1, 0.25, 2.1));
-    const roofMat = trackRes(
-      new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.4, metalness: 0.12 }),
-    );
-    const poleGeo = trackRes(new THREE.CylinderGeometry(0.05, 0.05, 2.6, 6));
-    const flagGeo = trackRes(new THREE.BoxGeometry(0.05, 0.52, 0.88));
-    const flagMat = trackRes(
-      new THREE.MeshStandardMaterial({
-        color: 0xfacc15,
-        emissive: 0xca8a04,
-        emissiveIntensity: 0.25,
-        roughness: 0.45,
-      }),
-    );
-
-    const n = infra.marshalPosts.length;
-    const baseInst = new THREE.InstancedMesh(steelGeo, steelMat, n);
-    const roofInst = new THREE.InstancedMesh(roofGeo, roofMat, n);
-    const poleInst = new THREE.InstancedMesh(poleGeo, steelMat, n);
-    const flagInst = new THREE.InstancedMesh(flagGeo, flagMat, n);
-
-    const dummy = new THREE.Object3D();
-    infra.marshalPosts.forEach((mp, i) => {
-      const sy = sampleTrackSurfaceElevation(mp.x, mp.z, track);
-      dummy.position.set(mp.x, sy + 1.25, mp.z);
-      dummy.rotation.set(0, mp.yaw, 0);
-      dummy.scale.set(1, 1, 1);
-      dummy.updateMatrix();
-      baseInst.setMatrixAt(i, dummy.matrix);
-
-      dummy.position.set(mp.x, sy + 2.7, mp.z);
-      dummy.updateMatrix();
-      roofInst.setMatrixAt(i, dummy.matrix);
-
-      const fx = mp.x + Math.cos(mp.yaw) * 0.72;
-      const fz = mp.z - Math.sin(mp.yaw) * 0.72;
-      dummy.position.set(fx, sy + 3.9, fz);
-      dummy.updateMatrix();
-      poleInst.setMatrixAt(i, dummy.matrix);
-
-      dummy.position.set(fx, sy + 4.85, fz + 0.35);
-      dummy.rotation.set(0, mp.yaw + 0.18, 0);
-      dummy.updateMatrix();
-      flagInst.setMatrixAt(i, dummy.matrix);
-    });
-
-    [baseInst, roofInst, poleInst, flagInst].forEach((inst) => {
-      inst.instanceMatrix.needsUpdate = true;
-      inst.computeBoundingSphere();
-      root.add(inst);
-    });
-  }
-
   // =========================================================================
   // 2. ALL TRACKS: 360° Horizon Vista Skyline / Mountain Peaks / Mesas
   // =========================================================================
@@ -365,67 +307,67 @@ export function buildBiomeLandmarksAndInfra(opts: {
     root.add(skylineInst, beaconInst);
   } else if (theme === 'sunset') {
     const tints = [0xc97b58, 0xd88c66, 0xb86848] as const;
-    const count = 28;
+    const count = 24;
     const transforms = Array.from({ length: count }, (_, i) => {
       const a = (i / count) * Math.PI * 2 + (i % 3) * 0.035;
-      const dist = horizonBaseDist + 16 + ((i * 29) % 95);
+      const dist = horizonBaseDist + 24 + ((i * 29) % 90);
       const px = Math.cos(a) * dist;
       const pz = Math.sin(a) * dist;
-      const sXZ = 3.3 + ((i * 19) % 14) * 0.14;
-      const sY = 0.88 + ((i * 17) % 12) * 0.065;
-      const yawJitter = (((i * 7) % 5) - 2) * 0.14;
+      const sXZ = 2.6 + ((i * 19) % 12) * 0.12;
+      const sY = 1.45 + ((i * 17) % 10) * 0.11;
+      const yawJitter = (((i * 7) % 5) - 2) * 0.12;
       return {
         x: px,
-        y: -(42 * sY) * 0.17,
+        y: -2.0,
         z: pz,
         yaw: Math.atan2(-px, -pz) + yawJitter,
         scaleX: sXZ,
         scaleY: sY,
-        scaleZ: sXZ * (0.9 + (i % 3) * 0.1),
+        scaleZ: sXZ * (0.9 + (i % 3) * 0.08),
         tintHex: tints[i % tints.length],
       };
     });
     addInstancedPeakCliffRing({ root, transforms });
   } else if (theme === 'alpine') {
     const tints = [0xd8e3ef, 0xe6eff8, 0xc7d4e2] as const;
-    const count = 34;
+    const count = 28;
     const transforms = Array.from({ length: count }, (_, i) => {
       const a = (i / count) * Math.PI * 2 + (i % 3) * 0.03;
-      const dist = horizonBaseDist + 20 + ((i * 31) % 100);
+      const dist = horizonBaseDist + 28 + ((i * 31) % 95);
       const px = Math.cos(a) * dist;
       const pz = Math.sin(a) * dist;
-      const sXZ = 3.7 + ((i * 21) % 14) * 0.15;
-      const sY = 1.15 + ((i * 23) % 13) * 0.085;
-      const yawJitter = (((i * 11) % 5) - 2) * 0.14;
+      const sXZ = 2.9 + ((i * 21) % 12) * 0.13;
+      const sY = 1.85 + ((i * 23) % 11) * 0.13;
+      const yawJitter = (((i * 11) % 5) - 2) * 0.12;
       return {
         x: px,
-        y: -(42 * sY) * 0.17,
+        y: -2.0,
         z: pz,
         yaw: Math.atan2(-px, -pz) + yawJitter,
         scaleX: sXZ,
         scaleY: sY,
-        scaleZ: sXZ * (0.92 + (i % 3) * 0.09),
+        scaleZ: sXZ * (0.92 + (i % 3) * 0.08),
         tintHex: tints[i % tints.length],
       };
     });
     addInstancedPeakCliffRing({ root, transforms });
   } else if (theme === 'coastal') {
     const tints = [0x9fb8aa, 0x8ea99c, 0xb2c8ba] as const;
-    const count = 26;
+    const count = 22;
     const transforms = Array.from({ length: count }, (_, i) => {
       const a = (i / count) * Math.PI * 2 + 0.12;
-      const dist = horizonBaseDist + 28 + ((i * 37) % 110);
+      const dist = horizonBaseDist + 32 + ((i * 37) % 105);
       const px = Math.cos(a) * dist;
       const pz = Math.sin(a) * dist;
-      const sXZ = 3.15 + ((i * 19) % 12) * 0.14;
-      const sY = 0.72 + ((i * 13) % 9) * 0.065;
-      const yawJitter = (((i * 9) % 5) - 2) * 0.15;
+      const sXZ = 2.6 + ((i * 19) % 10) * 0.12;
+      const sY = 1.15 + ((i * 13) % 8) * 0.1;
+      const yawJitter = (((i * 9) % 5) - 2) * 0.12;
       return {
         x: px,
-        y: -(42 * sY) * 0.17,
+        y: -2.0,
         z: pz,
         yaw: Math.atan2(-px, -pz) + yawJitter,
-        scaleX: sXZ * 1.24,
+        scaleX: sXZ * 1.15,
         scaleY: sY,
         scaleZ: sXZ * 0.9,
         tintHex: tints[i % tints.length],
@@ -435,34 +377,33 @@ export function buildBiomeLandmarksAndInfra(opts: {
   } else {
     // sakura: misty layered peak cliff mountain ridge & hero towering massif
     const tints = [0xb9c2d6, 0xc7cfe0, 0xa8b2c8] as const;
-    const count = 30;
+    const count = 24;
     const transforms = Array.from({ length: count }, (_, i) => {
       const a = (i / count) * Math.PI * 2;
       if (i === 5) {
-        const fujiDist = horizonBaseDist + 42;
+        const fujiDist = horizonBaseDist + 48;
         const px = Math.cos(a) * fujiDist;
         const pz = Math.sin(a) * fujiDist;
-        const sY = 2.45;
         return {
           x: px,
-          y: -(42 * sY) * 0.17,
+          y: -2.5,
           z: pz,
-          yaw: Math.atan2(-px, -pz) + 0.12,
-          scaleX: 5.4,
-          scaleY: sY,
-          scaleZ: 4.8,
+          yaw: Math.atan2(-px, -pz) + 0.1,
+          scaleX: 4.2,
+          scaleY: 3.1,
+          scaleZ: 3.8,
           tintHex: 0xe6e4f2,
         };
       }
-      const dist = horizonBaseDist + 18 + ((i * 23) % 95);
+      const dist = horizonBaseDist + 24 + ((i * 23) % 90);
       const px = Math.cos(a) * dist;
       const pz = Math.sin(a) * dist;
-      const sXZ = 3.35 + ((i * 17) % 12) * 0.14;
-      const sY = 0.94 + ((i * 19) % 10) * 0.075;
-      const yawJitter = (((i * 7) % 5) - 2) * 0.14;
+      const sXZ = 2.7 + ((i * 17) % 10) * 0.12;
+      const sY = 1.45 + ((i * 19) % 9) * 0.11;
+      const yawJitter = (((i * 7) % 5) - 2) * 0.12;
       return {
         x: px,
-        y: -(42 * sY) * 0.17,
+        y: -2.0,
         z: pz,
         yaw: Math.atan2(-px, -pz) + yawJitter,
         scaleX: sXZ,
@@ -551,16 +492,6 @@ export function buildBiomeLandmarksAndInfra(opts: {
     return obj;
   };
 
-  const placePinwheelAt = (x: number, z: number, yaw: number, scale = 1): void => {
-    const pw = placeHeroModel('pinwheel', x, 0, z, yaw, scale);
-    if (!pw) return;
-    const rotor = pw.getObjectByName('Pinwheel_Rotor_V2');
-    if (rotor) {
-      rotor.userData.dynamicAnimated = true;
-      rotatingObjects.push({ obj: rotor, axis: 'z', speed: 2.15 });
-    }
-  };
-
   if (theme === 'coastal') {
     // A. Coastal Lighthouse on primary land headland
     if (landSpots[0]) {
@@ -639,9 +570,6 @@ export function buildBiomeLandmarksAndInfra(opts: {
     if (coastalArchSpots[2]) {
       placeHeroModel('campus_office_pavilion_v6', coastalArchSpots[2].x, 0, coastalArchSpots[2].z, coastalArchSpots[2].yaw, 0.78);
     }
-    if (landSpots[1]) {
-      placePinwheelAt(landSpots[1].x, landSpots[1].z, landSpots[1].yaw, 1.0);
-    }
     if (landSpots[2]) {
       placeHeroModel('guard_tower', landSpots[2].x, 0, landSpots[2].z, landSpots[2].yaw, 1.05);
     }
@@ -686,29 +614,6 @@ export function buildBiomeLandmarksAndInfra(opts: {
       }
     }
     root.add(pierGroup);
-
-    // Coastal Pink Flamingo flock wading along the shore headland near pier
-    if (Number.isFinite(seaInnerRadius)) {
-      const flamingoTransforms: EnvRingTransform[] = Array.from({ length: 8 }, (_, i) => {
-        const a = pierAngle + 0.14 + i * 0.032;
-        const r = seaInnerRadius - 4.5 + (i % 3) * 2.2;
-        return {
-          x: Math.cos(a) * r,
-          y: 0,
-          z: Math.sin(a) * r,
-          yaw: a + (i % 4) * 0.8,
-          scaleX: 1.0 + (i % 3) * 0.1,
-          scaleY: 1.0 + (i % 3) * 0.1,
-          scaleZ: 1.0 + (i % 3) * 0.1,
-          tintHex: 0xffffff,
-        };
-      });
-      addInstancedEnvRing({
-        root,
-        modelId: 'pink_flamingo',
-        transforms: flamingoTransforms,
-      });
-    }
 
     const seaSpots = findSafeCoastalSeaSpots({ seaInnerRadius, count: 6 });
     const hullMat = trackRes(
@@ -822,12 +727,6 @@ export function buildBiomeLandmarksAndInfra(opts: {
     if (archSpots[3]) {
       placeHeroModel('shoreline_amphitheatre', archSpots[3].x, 0, archSpots[3].z, archSpots[3].yaw, 0.72);
     }
-    if (landSpots[0]) {
-      placePinwheelAt(landSpots[0].x, landSpots[0].z, landSpots[0].yaw, 1.05);
-    }
-    if (landSpots[1]) {
-      placeHeroModel('courtyard_berm', landSpots[1].x, 0, landSpots[1].z, landSpots[1].yaw, 1.0);
-    }
 
     // Moored Marina Yachts
     const yachtSpots = findSafeCoastalSeaSpots({ seaInnerRadius, count: 5, minRadiusPadding: 18, maxOuterBand: 75 });
@@ -864,53 +763,10 @@ export function buildBiomeLandmarksAndInfra(opts: {
       bobbingObjects.push({ obj: yacht, baseY: 0.22, phase: spot.phase, speed: 1.25 });
     }
   } else if (theme === 'alpine') {
-    // Timber Mountain Chalets + Campus Alpine Lodge Pavilion + Lake Bridge
-    const logWallMat = trackRes(
-      new THREE.MeshStandardMaterial({ color: 0x6d4529, roughness: 0.88, metalness: 0.04 }),
-    );
-    const stoneBaseMat = trackRes(
-      new THREE.MeshStandardMaterial({ color: 0x5c6470, roughness: 0.92, metalness: 0.03 }),
-    );
-    const snowRoofMat = trackRes(
-      new THREE.MeshStandardMaterial({ color: 0xe9f1fa, roughness: 0.78, metalness: 0.02 }),
-    );
-    const winGlowMat = trackRes(
-      new THREE.MeshStandardMaterial({
-        color: 0xfde68a,
-        emissive: 0xf59e0b,
-        emissiveIntensity: 0.85,
-        roughness: 0.25,
-      }),
-    );
-    emissiveMats.push(winGlowMat);
-
-    for (const lm of landSpots.slice(0, 2)) {
-      const chalet = new THREE.Group();
-      chalet.position.set(lm.x, 0, lm.z);
-      chalet.rotation.y = lm.yaw;
-
-      const base = new THREE.Mesh(trackRes(new THREE.BoxGeometry(9.2, 1.6, 7.6)), stoneBaseMat);
-      base.position.y = 0.8;
-      const walls = new THREE.Mesh(trackRes(new THREE.BoxGeometry(8.4, 3.4, 6.8)), logWallMat);
-      walls.position.y = 3.3;
-      walls.castShadow = false;
-      const roof = new THREE.Mesh(trackRes(new THREE.ConeGeometry(6.6, 3.6, 4)), snowRoofMat);
-      roof.position.y = 6.75;
-      roof.rotation.y = Math.PI * 0.25;
-      const chimney = new THREE.Mesh(trackRes(new THREE.BoxGeometry(0.95, 2.6, 0.95)), stoneBaseMat);
-      chimney.position.set(2.1, 7.0, -1.2);
-      const windowBand = new THREE.Mesh(trackRes(new THREE.BoxGeometry(5.6, 1.15, 7.05)), winGlowMat);
-      windowBand.position.y = 3.2;
-
-      chalet.add(base, walls, roof, chimney, windowBand);
-      root.add(chalet);
-    }
-
-    const alpineLodgeSpot = archSpots.find(
-      (sp) => !landSpots.slice(0, 2).some((lm) => Math.hypot(sp.x - lm.x, sp.z - lm.z) < 28),
-    );
+    // High-detail PBR Alpine Lodge Pavilion + Lake Bridge & Lakeside Timber Cabin
+    const alpineLodgeSpot = archSpots[0];
     if (alpineLodgeSpot) {
-      placeHeroModel('campus_office_pavilion', alpineLodgeSpot.x, 0, alpineLodgeSpot.z, alpineLodgeSpot.yaw, 0.78);
+      placeHeroModel('bay_view_canopy_pavilion', alpineLodgeSpot.x, 0, alpineLodgeSpot.z, alpineLodgeSpot.yaw, 0.72);
     }
     if (waterPockets[0]) {
       const wp = waterPockets[0];
@@ -918,45 +774,15 @@ export function buildBiomeLandmarksAndInfra(opts: {
       placeHeroModel('bayou_shack', wp.x + wp.radius * 0.85, -0.45, wp.z - wp.radius * 0.5, 0.8, 1.0);
     }
   } else if (theme === 'sunset') {
-    // Natural Red-Rock Canyon Stone Archway + Desert Pit Fuel Canopy + Corten Overlook Span
-    const redRockMat = trackRes(
-      new THREE.MeshStandardMaterial({ color: 0x9c482d, roughness: 0.92, metalness: 0.02 }),
-    );
-
+    // High-detail PBR Desert Canyon Expedition Outpost (zero low-poly primitives or out-of-place bridges)
     if (landSpots[0]) {
-      const archSpot = landSpots[0];
-      const arch = new THREE.Group();
-      arch.position.set(archSpot.x, 0, archSpot.z);
-      arch.rotation.y = archSpot.yaw;
-
-      const pillarL = new THREE.Mesh(trackRes(new THREE.CylinderGeometry(2.6, 3.8, 12.5, 7)), redRockMat);
-      pillarL.position.set(-6.4, 6.1, 0);
-      pillarL.castShadow = false;
-      const pillarR = new THREE.Mesh(trackRes(new THREE.CylinderGeometry(2.4, 3.6, 12.5, 7)), redRockMat);
-      pillarR.position.set(6.4, 6.1, 0);
-      pillarR.castShadow = false;
-      const bridge = new THREE.Mesh(trackRes(new THREE.BoxGeometry(17.2, 3.4, 4.6)), redRockMat);
-      bridge.position.y = 12.4;
-      bridge.castShadow = false;
-      arch.add(pillarL, pillarR, bridge);
-      root.add(arch);
-    }
-
-    if (landSpots[1]) {
-      const outpostSpot = landSpots[1];
+      const outpostSpot = landSpots[0];
       placeHeroModel('guard_tower', outpostSpot.x, 0, outpostSpot.z, outpostSpot.yaw, 1.05);
       placeHeroModel('army_tent', outpostSpot.x + 11, 0, outpostSpot.z + 5, outpostSpot.yaw + 0.3, 1.08);
       placeHeroModel('army_tent', outpostSpot.x - 10, 0, outpostSpot.z + 7, outpostSpot.yaw - 0.35, 1.02);
     }
-    if (landSpots[2]) {
-      placeHeroModel('army_tent', landSpots[2].x, 0, landSpots[2].z, landSpots[2].yaw, 1.1);
-    }
-
-    const sunsetArchSpot = archSpots.find(
-      (sp) => !landSpots.slice(0, 2).some((lm) => Math.hypot(sp.x - lm.x, sp.z - lm.z) < 28),
-    );
-    if (sunsetArchSpot) {
-      placeHeroModel('campus_bridge', sunsetArchSpot.x, 0, sunsetArchSpot.z, sunsetArchSpot.yaw, 0.55);
+    if (landSpots[1]) {
+      placeHeroModel('army_tent', landSpots[1].x, 0, landSpots[1].z, landSpots[1].yaw, 1.1);
     }
   } else {
     // Sakura Pass: Vermilion Shinto Torii Gates & Corten / Arched Pond Footbridge

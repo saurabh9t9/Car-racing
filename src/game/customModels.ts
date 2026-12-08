@@ -140,6 +140,27 @@ export function getNetworkProfile(): NetworkProfile {
   };
 }
 
+function withParseTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer =
+      typeof window !== 'undefined'
+        ? window.setTimeout(() => reject(new Error(`Timed out after ${ms}ms parsing ${label}`)), ms)
+        : setTimeout(() => reject(new Error(`Timed out after ${ms}ms parsing ${label}`)), ms);
+    promise.then(
+      (val) => {
+        if (typeof window !== 'undefined') window.clearTimeout(timer);
+        else clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        if (typeof window !== 'undefined') window.clearTimeout(timer);
+        else clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
 function getSharedLoader(): GLTFLoader {
   if (!sharedLoader) {
     const loader = new GLTFLoader();
@@ -852,9 +873,13 @@ export async function parseGlbAsset(
   isSoftwareGl = false,
 ): Promise<THREE.Group> {
   const loader = getSharedLoader();
-  const gltf = await new Promise<{ scene: THREE.Group }>((resolve, reject) => {
-    loader.parse(buffer.slice(0), '', (res) => resolve(res), (err) => reject(err));
-  });
+  const gltf = await withParseTimeout(
+    new Promise<{ scene: THREE.Group }>((resolve, reject) => {
+      loader.parse(buffer.slice(0), '', (res) => resolve(res), (err) => reject(err));
+    }),
+    20_000,
+    `custom:${slot}`,
+  );
 
   if (slot === 'car') {
     return normalizeModelGroup(gltf.scene, 4.6, 2.08, 0, isSoftwareGl);
@@ -906,9 +931,13 @@ export function preloadCarModelById(
   const promise = (async (): Promise<THREE.Group | null> => {
     try {
       const buffer = await fetchModelBufferWithCache(spec.file, notifyProgress);
-      const gltf = await new Promise<{ scene: THREE.Group }>((resolve, reject) => {
-        loader.parse(buffer, '', (res) => resolve(res), (err) => reject(err));
-      });
+      const gltf = await withParseTimeout(
+        new Promise<{ scene: THREE.Group }>((resolve, reject) => {
+          loader.parse(buffer, '', (res) => resolve(res), (err) => reject(err));
+        }),
+        20_000,
+        spec.file,
+      );
       const normalized = normalizeModelGroup(
         gltf.scene,
         4.6,
@@ -988,8 +1017,15 @@ async function fetchDiscoveredCatalogVehicles(): Promise<Array<{ id: string; glb
       ...(controller ? { signal: controller.signal } : {}),
     });
     if (!res.ok) return [];
-    const data = (await res.json()) as { items?: ProjectGlbCatalogItem[] };
-    const items = Array.isArray(data?.items) ? data.items : [];
+    const data = (await res.json()) as {
+      items?: ProjectGlbCatalogItem[];
+      models?: ProjectGlbCatalogItem[];
+    };
+    const items = Array.isArray(data?.items)
+      ? data.items
+      : Array.isArray(data?.models)
+        ? data.models
+        : [];
     return items
       .filter((item) => item?.category === 'vehicles' && typeof item.glbUrl === 'string')
       .map((item) => ({ id: item.id, glbUrl: item.glbUrl }));
@@ -1086,8 +1122,12 @@ export async function preloadStartupAssets(
       emitPercent();
     })(),
     (async () => {
-      await hydrateCustomGlbAssets();
-      if (cachedCarProto) onModelReady?.(cachedCarProto);
+      try {
+        await withParseTimeout(hydrateCustomGlbAssets(), 10_000, 'custom-glb-cache');
+        if (cachedCarProto) onModelReady?.(cachedCarProto);
+      } catch {
+        // Ignore slow/corrupt custom GLB hydration at startup
+      }
       idbRatio = 1;
       emitPercent();
     })(),

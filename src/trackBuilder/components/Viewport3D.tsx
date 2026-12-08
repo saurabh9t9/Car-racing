@@ -107,59 +107,59 @@ function getLightingPalette(env: EnvironmentConfig) {
   switch (env.lightingPreset) {
     case 'sunset':
       return {
-        sky: 0x3b263c,
-        fog: 0x4b2f42,
-        sunColor: 0xffa65c,
-        sunIntensity: 2.2,
-        hemiSky: 0xffb38a,
-        hemiGround: 0x261d2e,
-        hemiIntensity: 0.75,
-        envIntensity: 0.7,
+        sky: 0x3b2238,
+        fog: 0x4b2b3e,
+        sunColor: 0xff9a4a,
+        sunIntensity: 2.95,
+        hemiSky: 0xffa678,
+        hemiGround: 0x1a1222,
+        hemiIntensity: 0.34,
+        envIntensity: 0.38,
       };
     case 'night':
       return {
-        sky: 0x070b14,
-        fog: 0x080d18,
-        sunColor: 0x80a8ff,
-        sunIntensity: 0.72,
-        hemiSky: 0x2c4270,
-        hemiGround: 0x0b0f17,
-        hemiIntensity: 0.52,
-        envIntensity: 0.42,
+        sky: 0x050912,
+        fog: 0x060b16,
+        sunColor: 0x7aa4ff,
+        sunIntensity: 0.95,
+        hemiSky: 0x243a68,
+        hemiGround: 0x080b12,
+        hemiIntensity: 0.3,
+        envIntensity: 0.28,
       };
     case 'overcast':
       return {
-        sky: 0x8896a8,
-        fog: 0x8d9bad,
-        sunColor: 0xe2e8f0,
-        sunIntensity: 1.05,
-        hemiSky: 0xcbd5e1,
-        hemiGround: 0x334155,
-        hemiIntensity: 1.05,
-        envIntensity: 0.85,
+        sky: 0x6f8096,
+        fog: 0x75869c,
+        sunColor: 0xdbe4f0,
+        sunIntensity: 1.55,
+        hemiSky: 0xaab9cc,
+        hemiGround: 0x243040,
+        hemiIntensity: 0.42,
+        envIntensity: 0.34,
       };
     case 'studio':
       return {
-        sky: 0x1a1f29,
-        fog: 0x1a1f29,
-        sunColor: 0xfff8ed,
-        sunIntensity: 1.85,
-        hemiSky: 0xdbeafe,
-        hemiGround: 0x1e293b,
-        hemiIntensity: 0.9,
-        envIntensity: 1.1,
+        sky: 0x141821,
+        fog: 0x141821,
+        sunColor: 0xfff4e4,
+        sunIntensity: 2.35,
+        hemiSky: 0xcbe0ff,
+        hemiGround: 0x141d2b,
+        hemiIntensity: 0.52,
+        envIntensity: 0.68,
       };
     case 'day':
     default:
       return {
-        sky: 0x7db2e8,
-        fog: 0x89bae8,
-        sunColor: 0xfff3db,
-        sunIntensity: 2.35,
-        hemiSky: 0xa5d8ff,
-        hemiGround: 0x3b4d2b,
-        hemiIntensity: 0.88,
-        envIntensity: 0.95,
+        sky: 0x3b84d6,
+        fog: 0x6ea6db,
+        sunColor: 0xfff0d4,
+        sunIntensity: 3.1,
+        hemiSky: 0x7cb8ff,
+        hemiGround: 0x22301d,
+        hemiIntensity: 0.36,
+        envIntensity: 0.36,
       };
   }
 }

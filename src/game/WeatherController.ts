@@ -2,10 +2,9 @@ import * as THREE from 'three';
 import {
   BlendFunction,
   BloomEffect,
-  BrightnessContrastEffect,
+  Effect,
   EffectComposer,
   EffectPass,
-  HueSaturationEffect,
   NormalPass,
   RenderPass,
   SSAOEffect,
@@ -64,6 +63,7 @@ interface ActiveWeatherState {
   fogDensity: number;
   hemiIntensity: number;
   sunIntensity: number;
+  envMapIntensity: number;
   toneMappingExposure: number;
 
   roadRoughness: number;
@@ -98,6 +98,55 @@ const MAX_RAIN = 420;
 const MAX_SNOW = 220;
 const MAX_BIOME_PARTICLES = 130;
 const MAX_SAND = 280;
+
+const FILMIC_CONTRAST_GRADE_FRAGMENT = /* glsl */ `
+uniform float uBrightness;
+uniform float uContrast;
+uniform float uSaturation;
+
+void mainImage(const in vec4 inputColor, const in vec2 uv, out vec4 outputColor) {
+  vec3 lin = clamp(inputColor.rgb, 0.0, 1.0);
+  // Safe perceptual transfer (guards pow(0.0) NaN on strict mobile/ANGLE drivers)
+  vec3 s = step(vec3(1e-5), lin) * pow(max(lin, vec3(1e-5)), vec3(1.0 / 2.2));
+  s = clamp(s + vec3(uBrightness), 0.0, 1.0);
+  // Smooth Hermite S-curve contrast preserves shadow texture (0->0) and highlight rolloff (1->1)
+  vec3 sCurve = s * s * (3.0 - 2.0 * s);
+  s = mix(s, sCurve, clamp(uContrast, -0.5, 0.85));
+  float lum = dot(s, vec3(0.2126, 0.7152, 0.0722));
+  s = clamp(mix(vec3(lum), s, 1.0 + uSaturation), 0.0, 1.0);
+  vec3 outLin = step(vec3(1e-4), s) * pow(max(s, vec3(1e-5)), vec3(2.2));
+  outputColor = vec4(outLin, inputColor.a);
+}
+`;
+
+class FilmicContrastGradeEffect extends Effect {
+  private readonly brightnessUniform: THREE.Uniform<number>;
+  private readonly contrastUniform: THREE.Uniform<number>;
+  private readonly saturationUniform: THREE.Uniform<number>;
+
+  constructor(opts: { brightness?: number; contrast?: number; saturation?: number } = {}) {
+    const brightnessUniform = new THREE.Uniform(opts.brightness ?? 0);
+    const contrastUniform = new THREE.Uniform(opts.contrast ?? 0.24);
+    const saturationUniform = new THREE.Uniform(opts.saturation ?? 0.16);
+    super('FilmicContrastGradeEffect', FILMIC_CONTRAST_GRADE_FRAGMENT, {
+      blendFunction: BlendFunction.SRC,
+      uniforms: new Map<string, THREE.Uniform<number>>([
+        ['uBrightness', brightnessUniform],
+        ['uContrast', contrastUniform],
+        ['uSaturation', saturationUniform],
+      ]),
+    });
+    this.brightnessUniform = brightnessUniform;
+    this.contrastUniform = contrastUniform;
+    this.saturationUniform = saturationUniform;
+  }
+
+  public setParams(brightness: number, contrast: number, saturation: number): void {
+    this.brightnessUniform.value = brightness;
+    this.contrastUniform.value = contrast;
+    this.saturationUniform.value = saturation;
+  }
+}
 
 const SKY_VERTEX_SHADER = /* glsl */ `
 varying vec3 vWorldDir;
@@ -171,19 +220,19 @@ void main() {
     return;
   }
 
-  float horizonUp = smoothstep(-0.04, 0.72, y);
+  float horizonUp = smoothstep(-0.04, 0.68, y);
 
-  // Atmospheric gradient + subtle warm/cool horizon scatter
+  // Atmospheric gradient + deep dramatic zenith transition visible from chase camera
   vec3 sky = mix(uSkyHorizon, uSkyZenith, pow(horizonUp, 0.72));
 
-  // Solar / lunar disc & Mie forward scattering halo
+  // Solar / lunar disc & crisp Mie forward scattering halo (tighter core, less milky glare)
   float sunCos = max(dot(dir, normalize(uSunDir)), 0.0);
   float s2 = sunCos * sunCos;
   float s4 = s2 * s2;
-  float s6 = s4 * s2;
-  float s32 = s4 * s4 * s4 * s4;
-  float mieGlow = s6 * 0.32 + s32 * 0.45;
-  float sunDisc = smoothstep(0.9965, 0.9992, sunCos) * 1.45;
+  float s8 = s4 * s4;
+  float s32 = s8 * s8 * s8 * s8;
+  float mieGlow = s8 * 0.18 + s32 * 0.42;
+  float sunDisc = smoothstep(0.9972, 0.9994, sunCos) * 1.35;
   sky += uSunColor * (mieGlow + sunDisc) * uSunDiscIntensity * smoothstep(-0.08, 0.14, y);
 
   // Night starfield behind upper dome clouds
@@ -200,42 +249,41 @@ void main() {
     }
   }
 
-  // Volumetric-style clouds projected onto upper sky plane
+  // Volumetric-style clouds projected onto upper sky plane (visible right above mountain skyline)
   if (y > 0.005 && uCloudCoverage > 0.02) {
-    float invY = 1.0 / max(y + 0.16, 0.16);
-    vec2 cloudUv = dir.xz * invY * 0.62;
+    float invY = 1.0 / max(y + 0.14, 0.14);
+    vec2 cloudUv = dir.xz * invY * 0.58;
     vec2 wind = vec2(uTime * 1.0, uTime * 0.42);
 
     float n1 = fbmClouds(cloudUv + wind);
-    float threshold = mix(0.76, 0.24, clamp(uCloudCoverage, 0.0, 1.0));
-    float density1 = smoothstep(threshold - 0.12, threshold + 0.28, n1);
+    float threshold = mix(0.74, 0.24, clamp(uCloudCoverage, 0.0, 1.0));
+    float density1 = smoothstep(threshold - 0.12, threshold + 0.26, n1);
 
     float density = density1;
     float lightSample = n1;
     if (uCloudLayers > 1.5) {
       float n2 = fbmCloudsDetail(cloudUv * 1.85 - wind * 1.35 + vec2(4.2, -2.8));
-      float density2 = smoothstep(threshold - 0.05, threshold + 0.32, n2) * 0.68;
+      float density2 = smoothstep(threshold - 0.05, threshold + 0.30, n2) * 0.68;
       density = clamp(density1 + density2 * (1.0 - density1 * 0.65), 0.0, 1.0);
       lightSample = mix(n1, n2, 0.42);
     }
 
-    // Cloud self-shadow + silver lining facing sun + storm belly darkening
-    float s8 = s4 * s4;
-    float silverLining = s8 * (1.0 - density * 0.55) * 0.85;
-    float shade = clamp(1.0 - lightSample * (0.45 + uCloudDarkness * 0.65), 0.05, 1.0);
+    // Cloud self-shadow + crisp sun rim lighting + dramatic undersides
+    float silverLining = s8 * (1.0 - density * 0.58) * 0.65;
+    float shade = clamp(1.0 - lightSample * (0.58 + uCloudDarkness * 0.68), 0.04, 1.0);
     vec3 cloudCol = mix(uCloudBase, uCloudHighlight, shade);
-    cloudCol += uSunColor * silverLining * (0.35 + uSunDiscIntensity * 0.5);
+    cloudCol += uSunColor * silverLining * (0.28 + uSunDiscIntensity * 0.42);
     cloudCol += vec3(0.68, 0.80, 1.0) * uLightningFlash * (0.65 + (1.0 - shade) * 0.9);
 
-    float horizonFade = smoothstep(0.005, 0.18, y);
-    sky = mix(sky, cloudCol, density * horizonFade * (0.78 + uCloudCoverage * 0.2));
+    float horizonFade = smoothstep(0.01, 0.10, y);
+    sky = mix(sky, cloudCol, density * horizonFade * (0.82 + uCloudCoverage * 0.16));
   }
 
   // Lightning sheet flash in sky dome
   sky += vec3(0.45, 0.58, 0.85) * uLightningFlash * 0.42;
 
-  // Seamless horizon blending into exponential scene fog (eliminates any sky/ground seam)
-  float fogBlend = 1.0 - smoothstep(-0.02, 0.16, y);
+  // Seamless horizon blending into scene fog (kept low so skyline stays razor sharp)
+  float fogBlend = 1.0 - smoothstep(-0.01, 0.075, y);
   sky = mix(sky, uFogColor, fogBlend);
 
   gl_FragColor = vec4(sky, 1.0);
@@ -264,6 +312,7 @@ function createStateFromProfile(profile: EnvironmentLightingProfile): ActiveWeat
     fogDensity: profile.fogDensity,
     hemiIntensity: profile.hemiIntensity,
     sunIntensity: profile.sunIntensity,
+    envMapIntensity: profile.envMapIntensity,
     toneMappingExposure: profile.toneMappingExposure,
 
     roadRoughness: profile.roadRoughness,
@@ -357,8 +406,7 @@ export class WeatherController {
   private normalPass: NormalPass | null = null;
   private ssaoEffect: SSAOEffect | null = null;
   private bloomEffect: BloomEffect | null = null;
-  private brightnessContrastEffect: BrightnessContrastEffect | null = null;
-  private hueSaturationEffect: HueSaturationEffect | null = null;
+  private filmicGradeEffect: FilmicContrastGradeEffect | null = null;
   private vignetteEffect: VignetteEffect | null = null;
   private toneMappingEffect: ToneMappingEffect | null = null;
   private effectPass: EffectPass | null = null;
@@ -431,11 +479,12 @@ export class WeatherController {
       fragmentShader: SKY_FRAGMENT_SHADER,
       side: THREE.BackSide,
       depthWrite: false,
+      depthTest: false,
       fog: false,
     });
-    this.skyMesh = new THREE.Mesh(new THREE.SphereGeometry(2600, 32, 20), this.skyMaterial);
+    this.skyMesh = new THREE.Mesh(new THREE.SphereGeometry(1200, 32, 20), this.skyMaterial);
     this.skyMesh.frustumCulled = false;
-    this.skyMesh.renderOrder = -10;
+    this.skyMesh.renderOrder = -100;
     this.skyMesh.name = 'procedural-weather-sky';
     this.scene.add(this.skyMesh);
 
@@ -620,8 +669,7 @@ export class WeatherController {
       const effects: Array<
         | SSAOEffect
         | BloomEffect
-        | BrightnessContrastEffect
-        | HueSaturationEffect
+        | FilmicContrastGradeEffect
         | VignetteEffect
         | ToneMappingEffect
       > = [];
@@ -638,9 +686,9 @@ export class WeatherController {
           samples: 6,
           rings: 3,
           radius: 0.16,
-          intensity: 1.05,
-          bias: 0.035,
-          luminanceInfluence: 0.7,
+          intensity: 0.78,
+          bias: 0.04,
+          luminanceInfluence: 0.78,
           resolutionScale: 0.35,
         });
         effects.push(ssaoEffect);
@@ -660,12 +708,12 @@ export class WeatherController {
         effects.push(bloomEffect);
       }
 
-      const brightnessContrastEffect = new BrightnessContrastEffect({
+      const toneMappingEffect = new ToneMappingEffect({
+        mode: ToneMappingMode.ACES_FILMIC,
+      });
+      const filmicGradeEffect = new FilmicContrastGradeEffect({
         brightness: this.current.brightness,
         contrast: this.current.contrast,
-      });
-      const hueSaturationEffect = new HueSaturationEffect({
-        hue: 0,
         saturation: this.current.saturation,
       });
       const vignetteEffect = new VignetteEffect({
@@ -673,16 +721,10 @@ export class WeatherController {
         offset: this.current.vignetteOffset,
         darkness: this.current.vignetteDarkness,
       });
-      const toneMappingEffect = new ToneMappingEffect({
-        mode: ToneMappingMode.ACES_FILMIC,
-      });
 
-      effects.push(
-        brightnessContrastEffect,
-        hueSaturationEffect,
-        vignetteEffect,
-        toneMappingEffect,
-      );
+      // ACES Filmic maps linear HDR into [0, 1], then FilmicContrastGradeEffect applies
+      // NaN-free perceptual S-curve contrast and saturation without crushing or inverting shadows.
+      effects.push(toneMappingEffect, filmicGradeEffect, vignetteEffect);
 
       const effectPass = new EffectPass(this.camera, ...effects);
       composer.addPass(effectPass);
@@ -693,8 +735,7 @@ export class WeatherController {
       this.normalPass = normalPass;
       this.ssaoEffect = ssaoEffect;
       this.bloomEffect = bloomEffect;
-      this.brightnessContrastEffect = brightnessContrastEffect;
-      this.hueSaturationEffect = hueSaturationEffect;
+      this.filmicGradeEffect = filmicGradeEffect;
       this.vignetteEffect = vignetteEffect;
       this.toneMappingEffect = toneMappingEffect;
       this.effectPass = effectPass;
@@ -720,8 +761,7 @@ export class WeatherController {
     this.normalPass = null;
     this.ssaoEffect = null;
     this.bloomEffect = null;
-    this.brightnessContrastEffect = null;
-    this.hueSaturationEffect = null;
+    this.filmicGradeEffect = null;
     this.vignetteEffect = null;
     this.toneMappingEffect = null;
     this.effectPass = null;
@@ -765,6 +805,7 @@ export class WeatherController {
     c.fogDensity += (tgt.fogDensity - c.fogDensity) * alpha;
     c.hemiIntensity += (tgt.hemiIntensity - c.hemiIntensity) * alpha;
     c.sunIntensity += (tgt.sunIntensity - c.sunIntensity) * alpha;
+    c.envMapIntensity += (tgt.envMapIntensity - c.envMapIntensity) * alpha;
     c.toneMappingExposure += (tgt.toneMappingExposure - c.toneMappingExposure) * alpha;
 
     c.roadRoughness += (tgt.roadRoughness - c.roadRoughness) * alpha;
@@ -922,6 +963,7 @@ export class WeatherController {
     this.keyLight.color.copy(c.sunColor).lerp(this._flashWhite, flash * 0.65);
     this.keyLight.intensity = c.sunIntensity + flash * 2.8;
 
+    this.scene.environmentIntensity = c.envMapIntensity + flash * 0.25;
     this.renderer.toneMappingExposure = c.toneMappingExposure + flash * 0.14;
   }
 
@@ -1250,12 +1292,8 @@ export class WeatherController {
       this.bloomEffect.luminanceMaterial.threshold = c.bloomThreshold;
       this.bloomEffect.mipmapBlurPass.radius = c.bloomRadius;
     }
-    if (this.brightnessContrastEffect) {
-      this.brightnessContrastEffect.brightness = c.brightness;
-      this.brightnessContrastEffect.contrast = c.contrast;
-    }
-    if (this.hueSaturationEffect) {
-      this.hueSaturationEffect.saturation = c.saturation;
+    if (this.filmicGradeEffect) {
+      this.filmicGradeEffect.setParams(c.brightness, c.contrast, c.saturation);
     }
     if (this.vignetteEffect) {
       this.vignetteEffect.offset = c.vignetteOffset;

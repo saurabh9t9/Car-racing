@@ -204,13 +204,13 @@ export function getCarMaterialFinishProfile(params: {
   if (GLASS_MAT_PATTERN.test(n) || (params.transparent && !CUTOUT_MAT_PATTERN.test(n))) {
     return {
       kind: 'glass',
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.04,
-      envMapIntensity: 1.85,
-      roughness: Math.min(r, 0.08),
-      metalness: Math.min(m, 0.22),
+      clearcoat: 0.92,
+      clearcoatRoughness: 0.06,
+      envMapIntensity: 1.2,
+      roughness: Math.min(r, 0.09),
+      metalness: Math.min(m, 0.2),
       ior: 1.52,
-      reflectivity: 0.95,
+      reflectivity: 0.8,
     };
   }
 
@@ -218,25 +218,25 @@ export function getCarMaterialFinishProfile(params: {
     return {
       kind: 'rubber',
       clearcoat: 0,
-      clearcoatRoughness: 0.5,
-      envMapIntensity: 0.65,
-      roughness: hasMrMap ? r : Math.max(r, 0.72),
-      metalness: hasMrMap ? m : Math.min(m, 0.08),
+      clearcoatRoughness: 0.6,
+      envMapIntensity: 0.18,
+      roughness: hasMrMap ? r : Math.max(r, 0.85),
+      metalness: hasMrMap ? m : Math.min(m, 0.04),
       ior: 1.48,
-      reflectivity: 0.35,
+      reflectivity: 0.2,
     };
   }
 
   if (/(head_?light|tail_?light|brake_?light|roof_lights|lights\b)/i.test(n)) {
     return {
       kind: 'light',
-      clearcoat: 0.92,
-      clearcoatRoughness: 0.06,
-      envMapIntensity: 1.72,
-      roughness: hasMrMap ? r : Math.min(r, 0.16),
-      metalness: hasMrMap ? m : Math.min(m, 0.35),
+      clearcoat: 0.85,
+      clearcoatRoughness: 0.08,
+      envMapIntensity: 1.15,
+      roughness: hasMrMap ? r : Math.min(r, 0.18),
+      metalness: hasMrMap ? m : Math.min(m, 0.3),
       ior: 1.5,
-      reflectivity: 0.9,
+      reflectivity: 0.82,
     };
   }
 
@@ -244,38 +244,38 @@ export function getCarMaterialFinishProfile(params: {
     return {
       kind: 'interior',
       clearcoat: 0,
-      clearcoatRoughness: 0.4,
-      envMapIntensity: 0.85,
-      roughness: hasMrMap ? r : Math.max(r, 0.52),
-      metalness: hasMrMap ? m : Math.min(m, 0.18),
+      clearcoatRoughness: 0.5,
+      envMapIntensity: 0.24,
+      roughness: hasMrMap ? r : Math.max(r, 0.72),
+      metalness: hasMrMap ? m : Math.min(m, 0.1),
       ior: 1.45,
-      reflectivity: 0.4,
+      reflectivity: 0.25,
     };
   }
 
   if (/(carbon)/i.test(n)) {
     return {
       kind: 'carbon',
-      clearcoat: 0.72,
-      clearcoatRoughness: 0.14,
-      envMapIntensity: 1.48,
-      roughness: hasMrMap ? r : Math.min(Math.max(r, 0.22), 0.52),
-      metalness: hasMrMap ? m : Math.min(m, 0.42),
+      clearcoat: 0.55,
+      clearcoatRoughness: 0.18,
+      envMapIntensity: 0.85,
+      roughness: hasMrMap ? r : Math.min(Math.max(r, 0.26), 0.54),
+      metalness: hasMrMap ? m : Math.min(m, 0.36),
       ior: 1.52,
-      reflectivity: 0.82,
+      reflectivity: 0.68,
     };
   }
 
   if (/(chrome|rim|alloy|hub|caliper|calliper|disc|disk|brake|exhaust|metal|steel|alu)/i.test(n)) {
     return {
       kind: 'metal',
-      clearcoat: 0.38,
-      clearcoatRoughness: 0.12,
-      envMapIntensity: 1.68,
-      roughness: hasMrMap ? r : Math.min(Math.max(r, 0.12), 0.42),
+      clearcoat: 0.25,
+      clearcoatRoughness: 0.16,
+      envMapIntensity: 1.12,
+      roughness: hasMrMap ? r : Math.min(Math.max(r, 0.16), 0.44),
       metalness: hasMrMap ? m : Math.max(m, 0.62),
       ior: 1.6,
-      reflectivity: 0.92,
+      reflectivity: 0.85,
     };
   }
 
@@ -287,25 +287,25 @@ export function getCarMaterialFinishProfile(params: {
   ) {
     return {
       kind: 'paint',
-      clearcoat: 0.96,
-      clearcoatRoughness: 0.065,
-      envMapIntensity: 1.62,
+      clearcoat: 0.9,
+      clearcoatRoughness: 0.14,
+      envMapIntensity: 0.92,
       roughness: hasMrMap ? r : r > 0.82 && params.hasMap ? 0.3 : Math.min(r, 0.38),
       metalness: m,
       ior: 1.52,
-      reflectivity: 0.92,
+      reflectivity: 0.72,
     };
   }
 
   return {
     kind: 'standard',
     clearcoat: 0,
-    clearcoatRoughness: 0.2,
-    envMapIntensity: 1.28,
+    clearcoatRoughness: 0.25,
+    envMapIntensity: 0.45,
     roughness: r,
     metalness: m,
     ior: 1.5,
-    reflectivity: 0.5,
+    reflectivity: 0.38,
   };
 }
 

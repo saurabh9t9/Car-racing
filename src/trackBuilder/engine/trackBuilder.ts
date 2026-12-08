@@ -264,7 +264,7 @@ function buildHorizonPerimeter(
         const variance = 0.85 + ((i * 19) % 10) * 0.075;
         const s = normFactor * mScale * variance;
         const yawJitter = (((i * 7) % 5) - 2) * 0.14;
-        dummy.position.set(px, -size.y * s * 0.17, pz);
+        dummy.position.set(px, -size.y * s * 0.04, pz);
         dummy.rotation.set(0, Math.atan2(-px, -pz) + yawJitter, 0);
         dummy.scale.set(s * (1.12 + (i % 3) * 0.12), s, s * (1.0 + ((i + 1) % 3) * 0.12));
         dummy.updateMatrix();
@@ -285,7 +285,7 @@ function buildHorizonPerimeter(
         const s = normFactor * mScale * variance;
         const yawJitter = (((i * 7) % 5) - 2) * 0.14;
         clone.scale.set(s * (1.12 + (i % 3) * 0.12), s, s * (1.0 + ((i + 1) % 3) * 0.12));
-        clone.position.set(px, -size.y * s * 0.17, pz);
+        clone.position.set(px, -size.y * s * 0.04, pz);
         clone.rotation.set(0, Math.atan2(-px, -pz) + yawJitter, 0);
         group.add(clone);
       }

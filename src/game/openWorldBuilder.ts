@@ -209,12 +209,14 @@ float computeOwPuddle(vec2 wp) {
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
+float tarmacGrain = mix(0.90, 1.08, owNoise(vRoadWorldPos.xz * 0.45));
+diffuseColor.rgb *= tarmacGrain;
 float grooveL = exp(-pow((vRoadAcross - 0.30) * 10.0, 2.0));
 float grooveR = exp(-pow((vRoadAcross - 0.70) * 10.0, 2.0));
 float tireRubber = clamp(grooveL + grooveR, 0.0, 1.0) * (1.0 - uSnowCover * 0.85);
-diffuseColor.rgb *= mix(1.0, 0.88, tireRubber);
+diffuseColor.rgb *= mix(1.0, 0.78, tireRubber);
 float rwMask = computeOwPuddle(vRoadWorldPos.xz);
-diffuseColor.rgb *= mix(1.0, 0.68, clamp(uWetness * 0.72 + rwMask * 0.36, 0.0, 1.0));
+diffuseColor.rgb *= mix(1.0, 0.64, clamp(uWetness * 0.72 + rwMask * 0.36, 0.0, 1.0));
 if (uSnowCover > 0.05) {
   float frostN = owNoise(vRoadWorldPos.xz * 0.18);
   float frostMask = smoothstep(0.52, 0.85, frostN) * uSnowCover * 0.36;
@@ -224,8 +226,17 @@ if (uSnowCover > 0.05) {
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
-float rpMask = computeOwPuddle(vRoadWorldPos.xz);
-roughnessFactor = clamp(mix(roughnessFactor, 0.06, rpMask * 0.88), 0.05, 1.0);`,
+if (uPuddleStrength > 0.02) {
+  float rpMask = computeOwPuddle(vRoadWorldPos.xz);
+  roughnessFactor = clamp(mix(roughnessFactor, 0.07, rpMask * 0.85), 0.06, 1.0);
+}`,
+      )
+      .replace(
+        '#include <lights_fragment_end>',
+        `#include <lights_fragment_end>
+float drySpecScale = mix(0.16, 1.0, clamp(uWetness * 1.4 + uPuddleStrength * 0.9, 0.0, 1.0));
+reflectedLight.directSpecular *= drySpecScale;
+reflectedLight.indirectSpecular *= mix(0.22, 1.0, clamp(uWetness * 1.2 + uPuddleStrength * 0.8, 0.0, 1.0));`,
       );
   };
 }
@@ -390,14 +401,14 @@ function buildOpenWorldTerrainGeometry(): THREE.BufferGeometry {
   const count = pos.count;
   const colors = new Float32Array(count * 3);
 
-  const cAlpine = new THREE.Color(0x3e6b40);
-  const cSunset = new THREE.Color(0xc26a3b);
-  const cMidnight = new THREE.Color(0x384454);
-  const cCoastal = new THREE.Color(0x4b7a53);
-  const cSand = new THREE.Color(0xdfca9a);
-  const cRiverBank = new THREE.Color(0x7c8669);
-  const cSakura = new THREE.Color(0x5d7351);
-  const cSnow = new THREE.Color(0xe6f0fa);
+  const cAlpine = new THREE.Color(0x2d5730);
+  const cSunset = new THREE.Color(0xa85328);
+  const cMidnight = new THREE.Color(0x2b3645);
+  const cCoastal = new THREE.Color(0x396641);
+  const cSand = new THREE.Color(0xc9b07f);
+  const cRiverBank = new THREE.Color(0x697457);
+  const cSakura = new THREE.Color(0x485e3e);
+  const cSnow = new THREE.Color(0xdbe8f5);
   const tmp = new THREE.Color();
 
   const zoneColors: Record<TrackTheme, THREE.Color> = {
@@ -468,24 +479,9 @@ function addChunkedInstancedModels(opts: {
   lodTier?: ChunkLodTier;
   lampBulbMats?: THREE.MeshStandardMaterial[];
   cityWindowMats?: THREE.MeshStandardMaterial[];
-  rotorsOut?: Array<{ obj: THREE.Object3D; axis: 'y' | 'z'; speed: number }>;
 }): void {
   const asset = getEnvAsset(opts.modelId);
   if (!asset || opts.placements.length === 0) return;
-
-  if (opts.modelId === 'pinwheel' && opts.rotorsOut) {
-    for (const pl of opts.placements) {
-      const clone = asset.group.clone(true);
-      clone.position.set(pl.x, pl.y, pl.z);
-      clone.rotation.y = pl.rotY;
-      clone.scale.set(pl.scaleX, pl.scaleY, pl.scaleZ);
-      clone.updateMatrix();
-      clone.matrixAutoUpdate = false;
-      opts.group.add(clone);
-      opts.rotorsOut.push({ obj: clone, axis: 'y', speed: 0.72 });
-    }
-    return;
-  }
 
   for (const part of asset.parts) {
     const std = part.material as THREE.MeshStandardMaterial;
@@ -605,7 +601,6 @@ export function buildOpenWorldScene(
 
   const lampBulbMats: THREE.MeshStandardMaterial[] = [];
   const cityWindowMats: THREE.MeshStandardMaterial[] = [];
-  const rotatingObjects: Array<{ obj: THREE.Object3D; axis: 'y' | 'z'; speed: number }> = [];
   const waters: ManagedWaterSurface[] = [];
 
   const terrainTex = getBiomeTerrainTexture('alpine', maxAnisotropy);
@@ -622,9 +617,9 @@ export function buildOpenWorldScene(
       color: 0xffffff,
       vertexColors: true,
       map: terrainTex,
-      roughness: palette.hasRain ? 0.68 : 0.94,
-      metalness: palette.hasRain ? 0.05 : 0.02,
-      envMapIntensity: 0.34,
+      roughness: palette.hasRain ? 0.78 : 0.96,
+      metalness: 0.0,
+      envMapIntensity: 0.1,
     }),
   );
   terrainMat.userData.sharedEnvTex = true;
@@ -661,18 +656,18 @@ export function buildOpenWorldScene(
 
   // 3. Clean Scenic Road Network (Staggered intersection heights + grounded embankment skirts)
   const roadWeatherUniforms: RoadWeatherUniforms = {
-    uWetness: { value: 0 },
-    uPuddleStrength: { value: 0 },
+    uWetness: { value: palette.roadWetness },
+    uPuddleStrength: { value: palette.puddleIntensity },
     uTime: { value: 0 },
-    uSnowCover: { value: 0 },
+    uSnowCover: { value: palette.snowCover },
   };
   const roadMat = trackRes(
     new THREE.MeshStandardMaterial({
       color: palette.roadColor,
       map: asphaltTex,
-      roughness: 0.72,
-      metalness: 0.08,
-      envMapIntensity: 0.45,
+      roughness: palette.roadRoughness,
+      metalness: palette.roadMetalness,
+      envMapIntensity: palette.roadEnvIntensity,
     }),
   );
   roadMat.userData.sharedEnvTex = true;
@@ -736,28 +731,32 @@ export function buildOpenWorldScene(
 
   const shoulderMat = trackRes(
     new THREE.MeshStandardMaterial({
-      color: 0x5b6472,
+      color: 0x4f5866,
       map: concreteTex,
-      roughness: 0.9,
-      metalness: 0.05,
+      roughness: 0.92,
+      metalness: 0.02,
+      envMapIntensity: 0.1,
     }),
   );
   shoulderMat.userData.sharedEnvTex = true;
   const skirtMat = trackRes(
     new THREE.MeshStandardMaterial({
-      color: 0x596352,
+      color: 0x4a5444,
       map: terrainTex,
-      roughness: 0.95,
-      metalness: 0.02,
+      roughness: 0.96,
+      metalness: 0.0,
+      envMapIntensity: 0.1,
     }),
   );
   skirtMat.userData.sharedEnvTex = true;
   const doubleYellowMat = trackRes(
     new THREE.MeshStandardMaterial({
-      color: 0xffffff,
+      color: 0xf4f6f8,
       map: doubleYellowTex,
       transparent: true,
-      roughness: 0.55,
+      roughness: 0.82,
+      metalness: 0.0,
+      envMapIntensity: 0.1,
       depthWrite: false,
       polygonOffset: true,
       polygonOffsetFactor: -2,
@@ -765,10 +764,12 @@ export function buildOpenWorldScene(
   );
   const dashMat = trackRes(
     new THREE.MeshStandardMaterial({
-      color: 0xffffff,
+      color: 0xf4f6f8,
       map: dashTex,
       transparent: true,
-      roughness: 0.55,
+      roughness: 0.82,
+      metalness: 0.0,
+      envMapIntensity: 0.1,
       depthWrite: false,
       polygonOffset: true,
       polygonOffsetFactor: -2,
@@ -985,7 +986,7 @@ export function buildOpenWorldScene(
   if (isOffRoadSafe(alpineZone.centerX, alpineZone.centerZ, 16)) {
     const hy = getOpenWorldTerrainHeight(alpineZone.centerX, alpineZone.centerZ);
     pushModel('campus_office_pavilion', { x: alpineZone.centerX, y: hy, z: alpineZone.centerZ, rotY: 0.35, scaleX: 1.25, scaleY: 1.25, scaleZ: 1.25 }, 'horizon');
-    pushModel('campus_cafe_set', { x: alpineZone.centerX + 20, y: getOpenWorldTerrainHeight(alpineZone.centerX + 20, alpineZone.centerZ + 14), z: alpineZone.centerZ + 14, rotY: 0.35, scaleX: 1.1, scaleY: 1.1, scaleZ: 1.1 });
+    pushModel('shrub_manicured_hedge', { x: alpineZone.centerX + 20, y: getOpenWorldTerrainHeight(alpineZone.centerX + 20, alpineZone.centerZ + 14), z: alpineZone.centerZ + 14, rotY: 0.35, scaleX: 1.25, scaleY: 1.2, scaleZ: 1.25 });
     pushModel('campus_planter_box', { x: alpineZone.centerX - 18, y: getOpenWorldTerrainHeight(alpineZone.centerX - 18, alpineZone.centerZ + 12), z: alpineZone.centerZ + 12, rotY: 0.35, scaleX: 1.2, scaleY: 1.2, scaleZ: 1.2 });
   }
   const alpineLodges: Array<[number, number, EnvModelId, number]> = [
@@ -1090,8 +1091,8 @@ export function buildOpenWorldScene(
   const sunsetZone = OPEN_WORLD_ZONES.find((z) => z.id === 'sunset')!;
   if (isOffRoadSafe(sunsetZone.centerX, sunsetZone.centerZ, 16)) {
     const cy = getOpenWorldTerrainHeight(sunsetZone.centerX, sunsetZone.centerZ);
-    pushModel('courtyard_berm', { x: sunsetZone.centerX, y: cy, z: sunsetZone.centerZ, rotY: 0.6, scaleX: 2.0, scaleY: 1.5, scaleZ: 2.0, tintHex: 0xe29578 });
-    pushModel('campus_market_umbrella', { x: sunsetZone.centerX + 16, y: getOpenWorldTerrainHeight(sunsetZone.centerX + 16, sunsetZone.centerZ + 10), z: sunsetZone.centerZ + 10, rotY: 0.4, scaleX: 1.2, scaleY: 1.2, scaleZ: 1.2 });
+    pushModel('courtyard_landscape_berm', { x: sunsetZone.centerX, y: cy, z: sunsetZone.centerZ, rotY: 0.6, scaleX: 2.0, scaleY: 1.5, scaleZ: 2.0, tintHex: 0xe29578 });
+    pushModel('army_tent', { x: sunsetZone.centerX + 16, y: getOpenWorldTerrainHeight(sunsetZone.centerX + 16, sunsetZone.centerZ + 10), z: sunsetZone.centerZ + 10, rotY: 0.4, scaleX: 1.15, scaleY: 1.15, scaleZ: 1.15 });
   }
   for (let i = 0; i < 56; i++) {
     const px = -3020 + rand() * 2280;
@@ -1236,7 +1237,7 @@ export function buildOpenWorldScene(
     });
   }
 
-  // E. (4) COAST: Oceanfront Amphitheatre, Beachfront Resorts, Palms, Oaks, Flamingos & Pinwheels
+  // E. (4) COAST: Oceanfront Amphitheatre, Beachfront Resorts, Palms, Oaks & Coastal Landscaping
   const coastZone = OPEN_WORLD_ZONES.find((z) => z.id === 'coastal')!;
   const amphX = 1150;
   const amphZ = 2120;
@@ -1259,20 +1260,13 @@ export function buildOpenWorldScene(
     if (!isOffRoadSafe(vx, vz, 15)) continue;
     pushModel(mid, { x: vx, y: getOpenWorldTerrainHeight(vx, vz), z: vz, rotY: rot, scaleX: 1.15, scaleY: 1.15, scaleZ: 1.15 }, 'horizon');
   }
-  for (let i = 0; i < 16; i++) {
-    const px = -400 + i * 165;
+  for (let i = 0; i < 14; i++) {
+    const px = -360 + i * 180;
     const pz = getSouthCoastShoreZ(px) - 70 - (i % 3) * 28;
     if (!isOffRoadSafe(px, pz, 8)) continue;
     const py = getOpenWorldTerrainHeight(px, pz);
-    const id: EnvModelId = i % 3 === 0 ? 'campus_market_umbrella' : i % 3 === 1 ? 'campus_cafe_set' : 'campus_snack_cart';
-    pushModel(id, { x: px, y: py, z: pz, rotY: rand() * Math.PI * 2, scaleX: 1.2, scaleY: 1.2, scaleZ: 1.2 });
-  }
-  for (let i = 0; i < 8; i++) {
-    const px = -120 + i * 290;
-    const pz = getSouthCoastShoreZ(px) - 82;
-    if (isOffRoadSafe(px, pz, 7)) {
-      pushModel('pinwheel', { x: px, y: getOpenWorldTerrainHeight(px, pz), z: pz, rotY: i * 0.4, scaleX: 1.25, scaleY: 1.25, scaleZ: 1.25 });
-    }
+    const id: EnvModelId = i % 3 === 0 ? 'campus_planter_box' : i % 3 === 1 ? 'shrub_coastal_cluster' : 'ornamental_grass_plume';
+    pushModel(id, { x: px, y: py, z: pz, rotY: rand() * Math.PI * 2, scaleX: 1.25, scaleY: 1.2, scaleZ: 1.25 });
   }
   for (let i = 0; i < 280; i++) {
     const px = -1350 + rand() * 3550;
@@ -1295,12 +1289,6 @@ export function buildOpenWorldScene(
       });
     }
   }
-  for (let i = 0; i < 24; i++) {
-    const px = -150 + rand() * 2050;
-    const pz = getSouthCoastShoreZ(px) - 32 - rand() * 58;
-    if (!isOffRoadSafe(px, pz, 4)) continue;
-    pushModel('pink_flamingo', { x: px, y: getOpenWorldTerrainHeight(px, pz), z: pz, rotY: rand() * Math.PI * 2, scaleX: 1.35, scaleY: 1.35, scaleZ: 1.35 });
-  }
   // Coastal Guard / Lifeguard Lookout Towers & Stilt Boathouses overlooking the South Ocean shoreline
   for (let i = 0; i < 6; i++) {
     const px = -380 + i * 440;
@@ -1315,7 +1303,7 @@ export function buildOpenWorldScene(
     }
   }
   if (isOffRoadSafe(coastZone.centerX + 40, coastZone.centerZ - 10, 12)) {
-    pushModel('campus_snack_cart', { x: coastZone.centerX + 40, y: getOpenWorldTerrainHeight(coastZone.centerX + 40, coastZone.centerZ - 10), z: coastZone.centerZ - 10, rotY: 0.4, scaleX: 1.2, scaleY: 1.2, scaleZ: 1.2 });
+    pushModel('campus_planter_box', { x: coastZone.centerX + 40, y: getOpenWorldTerrainHeight(coastZone.centerX + 40, coastZone.centerZ - 10), z: coastZone.centerZ - 10, rotY: 0.4, scaleX: 1.25, scaleY: 1.2, scaleZ: 1.25 });
   }
 
   // F. (5) SAKURA: Temples & Courtyards Between Roads + Canal + Dense Cherry Blossom Groves
@@ -1436,7 +1424,6 @@ export function buildOpenWorldScene(
       modelId,
       placements: list,
       lodTier: 'forest',
-      rotorsOut: rotatingObjects,
     });
   }
 
@@ -1450,7 +1437,6 @@ export function buildOpenWorldScene(
       lodTier: 'near',
       lampBulbMats,
       cityWindowMats,
-      rotorsOut: rotatingObjects,
     });
   }
 
@@ -1489,13 +1475,7 @@ export function buildOpenWorldScene(
       lampBulbMats,
       cityWindowMats,
       lightPostPositions: lightPostCoords,
-      updateBiomeLandmarks: (dt: number) => {
-        for (let i = 0; i < rotatingObjects.length; i++) {
-          const item = rotatingObjects[i];
-          item.obj.rotation.y += dt * item.speed;
-          item.obj.updateMatrix();
-        }
-      },
+      updateBiomeLandmarks: () => {},
     },
     updateLod,
     setLowDetailMode: () => {},

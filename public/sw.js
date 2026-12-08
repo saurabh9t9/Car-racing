@@ -1,4 +1,6 @@
-const SHELL_CACHE = 'turbo-drifter-shell-v1';
+
+const SHELL_CACHE = 'turbo-drifter-shell-v2';
+
 const STATIC_ASSETS = [
   '/',
   '/manifest.json',
@@ -23,8 +25,12 @@ self.addEventListener('activate', (event) => {
       .then((keys) =>
         Promise.all(
           keys
-            .filter((k) => k.startsWith('turbo-drifter-shell-') && k !== SHELL_CACHE)
-            .map((k) => caches.delete(k)),
+            .filter(
+              (key) =>
+                key.startsWith('turbo-drifter-shell-') &&
+                key !== SHELL_CACHE,
+            )
+            .map((key) => caches.delete(key)),
         ),
       )
       .then(() => self.clients.claim()),
@@ -33,10 +39,24 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   const { request } = event;
+
   if (request.method !== 'GET') return;
 
   const url = new URL(request.url);
+
+  // Only handle requests from this application.
   if (url.origin !== self.location.origin) return;
+
+  // Never intercept partial-content or range requests.
+  // Important for large GLB models and media assets.
+  if (
+    request.headers.has('range') ||
+    request.headers.has('if-range')
+  ) {
+    return;
+  }
+
+  // Never cache API, WebSocket, or 3D model requests.
   if (
     url.pathname.startsWith('/api/') ||
     url.pathname.startsWith('/ws') ||
@@ -46,31 +66,64 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  // Navigation requests: network first, cached homepage as fallback.
   if (request.mode === 'navigate') {
     event.respondWith(
-      fetch(request)
-        .then((res) => {
-          if (res.ok) {
-            const copy = res.clone();
-            void caches.open(SHELL_CACHE).then((c) => c.put('/', copy));
+      (async () => {
+        try {
+          const response = await fetch(request);
+
+          if (response.status === 200) {
+            try {
+              const cache = await caches.open(SHELL_CACHE);
+              await cache.put('/', response.clone());
+            } catch (error) {
+              console.warn('[SW] Navigation cache skipped:', error);
+            }
           }
-          return res;
-        })
-        .catch(() => caches.match('/')),
+
+          return response;
+        } catch (error) {
+          const cached = await caches.match('/');
+          if (cached) return cached;
+
+          throw error;
+        }
+      })(),
     );
+
     return;
   }
 
+  const isCacheable =
+    url.pathname.startsWith('/assets/') ||
+    url.pathname.startsWith('/icons/');
+
+  if (!isCacheable) return;
+
   event.respondWith(
-    caches.match(request).then((cached) => {
+    (async () => {
+      const cached = await caches.match(request);
+
       if (cached) return cached;
-      return fetch(request).then((res) => {
-        if (res.ok && (url.pathname.startsWith('/assets/') || url.pathname.startsWith('/icons/'))) {
-          const copy = res.clone();
-          void caches.open(SHELL_CACHE).then((c) => c.put(request, copy));
+
+      const response = await fetch(request);
+
+      // Cache only complete HTTP 200 responses.
+      if (
+        response.status === 200 &&
+        response.ok &&
+        !response.headers.has('content-range')
+      ) {
+        try {
+          const cache = await caches.open(SHELL_CACHE);
+          await cache.put(request, response.clone());
+        } catch (error) {
+          console.warn('[SW] Asset cache skipped:', request.url, error);
         }
-        return res;
-      });
-    }),
+      }
+
+      return response;
+    })(),
   );
 });

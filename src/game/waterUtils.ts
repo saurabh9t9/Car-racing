@@ -142,9 +142,9 @@ void main() {
   float subsurface = clamp(0.48 + (n1xy.y - n2xy.x) * 0.28 + (1.0 - fresnel) * 0.25, 0.0, 1.0);
   vec3 bodyColor = mix(uDeepColor, uWaterColor * 1.24, subsurface);
 
-  vec3 waterRgb = mix(bodyColor, skyReflect, clamp(fresnel, 0.05, 0.76));
-  vec3 foamColor = mix(uWaterColor * 1.35, cleanHorizon, 0.65);
-  waterRgb += foamColor * rippleFoam * clamp(0.06 + uDistortionScale * 0.025, 0.05, 0.16);
+  vec3 waterRgb = mix(bodyColor, skyReflect, clamp(fresnel, 0.04, 0.62));
+  vec3 foamColor = mix(uWaterColor * 1.28, cleanHorizon, 0.58);
+  waterRgb += foamColor * rippleFoam * clamp(0.05 + uDistortionScale * 0.022, 0.04, 0.13);
 
   // Fast sun/moon specular glint via repeated squaring (zero pow calls)
   vec3 sunDir = normalize(uSunDir);
@@ -155,7 +155,7 @@ void main() {
   float s8 = s4 * s4;
   float s16 = s8 * s8;
   float s64 = s16 * s16 * s16 * s16;
-  waterRgb += uSunColor * (s64 * 1.3 + s16 * 0.16);
+  waterRgb += uSunColor * (s64 * 0.65 + s16 * 0.06);
 
   // Analytical FogExp2 blend matching Three.js scene.fog
   float fogFactor = 1.0 - exp2(-uFogDensity * uFogDensity * dist * dist * 1.442695);

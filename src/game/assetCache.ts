@@ -62,7 +62,16 @@ export async function ensureModelCdnConfig(): Promise<string> {
   if (cdnConfigFetchPromise) return cdnConfigFetchPromise;
   if (typeof fetch === 'undefined') return '';
 
-  cdnConfigFetchPromise = fetch('/api/models/config', { credentials: 'same-origin' })
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timeoutId =
+    typeof window !== 'undefined' && controller
+      ? window.setTimeout(() => controller.abort(), 1500)
+      : null;
+
+  cdnConfigFetchPromise = fetch('/api/models/config', {
+    credentials: 'same-origin',
+    ...(controller ? { signal: controller.signal } : {}),
+  })
     .then(async (res) => {
       if (!res.ok) return '';
       const data = (await res.json()) as { cdnBaseUrl?: string };
@@ -73,6 +82,9 @@ export async function ensureModelCdnConfig(): Promise<string> {
     })
     .catch(() => '')
     .finally(() => {
+      if (timeoutId !== null && typeof window !== 'undefined') {
+        window.clearTimeout(timeoutId);
+      }
       cdnConfigFetchPromise = null;
     });
 

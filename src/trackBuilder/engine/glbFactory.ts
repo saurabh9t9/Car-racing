@@ -11,6 +11,7 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import type { GLBAssetCatalogItem } from '../types/track';
 import { extractLocalColliders } from './physicsColliders';
 import type { ProjectGlbCatalogItem } from '../../shared/types';
+import { getEnvModelOrientationFix } from '../../shared/envTransforms';
 import {
   fetchModelBufferWithSource,
   getResourceBasePathForEnvModels,
@@ -537,7 +538,26 @@ export class GLBAssetFactory {
         const parsed = await this.parseGLBBuffer(buffer, resourcePath);
         if (this.releaseEpoch !== epoch) return null;
         if (meta.source === 'project') {
+          const fix = getEnvModelOrientationFix(meta.id || meta.glbUrl || '');
+          if (fix && (fix.rotX !== 0 || fix.rotY !== 0 || fix.rotZ !== 0)) {
+            const pivot = new THREE.Group();
+            const children = [...parsed.children];
+            for (const ch of children) pivot.add(ch);
+            pivot.rotation.order = 'YXZ';
+            pivot.rotation.set(fix.rotX, fix.rotY, fix.rotZ);
+            parsed.add(pivot);
+          }
           normalizeParsedAssetScale(parsed, meta.category);
+          if (fix && fix.groundSinkRatio > 0) {
+            const sinkBox = new THREE.Box3().setFromObject(parsed);
+            const sinkSize = new THREE.Vector3();
+            sinkBox.getSize(sinkSize);
+            const drop = sinkSize.y * fix.groundSinkRatio;
+            parsed.children.forEach((child) => {
+              child.position.y -= drop;
+            });
+            parsed.updateMatrixWorld(true);
+          }
         }
         extractLocalColliders(meta.id, parsed);
         this.templateCache.set(meta.id, parsed);

@@ -288,8 +288,15 @@ export default function App() {
       return tracksFetchInFlightRef.current;
     }
     const work = (async () => {
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timeoutId =
+        typeof window !== 'undefined' && controller
+          ? window.setTimeout(() => controller.abort(), 8000)
+          : null;
       try {
-        const res = await fetch('/api/tracks');
+        const res = await fetch('/api/tracks', {
+          ...(controller ? { signal: controller.signal } : {}),
+        });
         if (!res.ok) return;
         const data = await res.json();
         if (Array.isArray(data.tracks) && data.tracks.length > 0) {
@@ -298,6 +305,9 @@ export default function App() {
       } catch {
         // fallback to starter tracks
       } finally {
+        if (timeoutId !== null && typeof window !== 'undefined') {
+          window.clearTimeout(timeoutId);
+        }
         setTracksLoaded(true);
         tracksFetchInFlightRef.current = null;
       }

@@ -288,7 +288,7 @@ export class RaceEngine {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMappingExposure = 0.98;
     const initProfile = this.getResolvedGraphicsProfile();
     const initScale = this.graphicsQuality === 'AUTO' ? this.adaptiveState.resolutionScale : 1.0;
     this.renderer.setPixelRatio(
@@ -319,23 +319,24 @@ export class RaceEngine {
       1500,
     );
 
-    // Mandatory studio environment map
+    // Mandatory studio environment map (intensity dynamically controlled by WeatherController / Garage)
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    this.scene.environmentIntensity = 0.36;
     pmrem.dispose();
 
-    // Warm/cool 3-point outdoor lighting
-    this.hemiLight = new THREE.HemisphereLight(0xaad4ff, 0x3b4d36, 0.85);
+    // High-contrast warm/cool 3-point outdoor lighting
+    this.hemiLight = new THREE.HemisphereLight(0x8bc2f5, 0x2d3b2b, 0.62);
     this.scene.add(this.hemiLight);
 
-    this.keyLight = new THREE.DirectionalLight(0xfff3dc, 1.85);
+    this.keyLight = new THREE.DirectionalLight(0xffefd4, 2.65);
     this.keyLight.position.set(60, 95, 45);
     this.keyLight.castShadow = !this.isSoftwareGl && initProfile.shadows;
     this.keyLight.shadow.mapSize.width = 1024;
     this.keyLight.shadow.mapSize.height = 1024;
-    this.keyLight.shadow.bias = -0.0005;
-    this.keyLight.shadow.normalBias = 0.02;
-    const d = 34;
+    this.keyLight.shadow.bias = -0.0004;
+    this.keyLight.shadow.normalBias = 0.025;
+    const d = 28;
     this.keyLight.shadow.camera.left = -d;
     this.keyLight.shadow.camera.right = d;
     this.keyLight.shadow.camera.top = d;
@@ -813,7 +814,9 @@ for (let y = 4; y < 320; y += step) {
     const isSakura = this.currentTrackDef.theme === 'sakura';
     this.applyGraphicsProfile(isSakura);
     this.weatherController.setWeather(this.currentTrackDef.theme, this.currentWeather, true);
-    const d = 34;
+    const d = 28;
+    this.keyLight.shadow.bias = -0.0004;
+    this.keyLight.shadow.normalBias = 0.025;
     this.keyLight.shadow.camera.left = -d;
     this.keyLight.shadow.camera.right = d;
     this.keyLight.shadow.camera.top = d;
@@ -947,12 +950,13 @@ for (let y = 4; y < 320; y += step) {
       this.scene.background = new THREE.Color(0x110d0b);
     }
     this.scene.fog = null;
+    this.scene.environmentIntensity = 0.82;
     this.hemiLight.color.setHex(0xffdfc2);
-    this.hemiLight.groundColor.setHex(0x2a1509);
-    this.hemiLight.intensity = 0.92;
+    this.hemiLight.groundColor.setHex(0x1f0f07);
+    this.hemiLight.intensity = 0.65;
     this.keyLight.color.setHex(0xffebd6);
-    this.keyLight.intensity = 1.95;
-    this.renderer.toneMappingExposure = 1.08;
+    this.keyLight.intensity = 2.35;
+    this.renderer.toneMappingExposure = 1.02;
     this.keyLight.position.set(3.8, 12.5, 5.0);
     this.keyLight.target.position.set(0, 0.3, 0);
     this.keyLight.shadow.bias = -0.0002;
@@ -2474,7 +2478,7 @@ for (let y = 4; y < 320; y += step) {
   private afterDraw(cb: () => void): void {
     const gl = this.renderer.getContext() as WebGL2RenderingContext;
     if (!gl || !gl.fenceSync) {
-      this.frameId = window.setTimeout(cb, 0);
+      this.frameId = window.setTimeout(cb, 80);
       return;
     }
     const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
@@ -2489,7 +2493,7 @@ for (let y = 4; y < 320; y += step) {
         this.frameId = window.setTimeout(poll, 2);
       } else {
         if (sync) gl.deleteSync(sync);
-        cb();
+        this.frameId = window.setTimeout(cb, 80);
       }
     };
     this.frameId = window.setTimeout(poll, 0);

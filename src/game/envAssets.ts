@@ -5,6 +5,7 @@ import { KTX2Loader } from 'three/examples/jsm/loaders/KTX2Loader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { resolveEnvMaterialFlags } from '../shared/envMaterial';
+import { getEnvModelOrientationFix } from '../shared/envTransforms';
 import type { TrackTheme } from '../shared/types';
 import {
   fetchModelBufferWithSource,
@@ -136,7 +137,7 @@ const ENV_MODEL_SPECS: EnvModelSpec[] = [
   { id: 'env_palm_tree', file: '/models/env/trees/palm_tree_tall.glb', targetHeight: 11, variant: 'default' },
   { id: 'env_dry_tree', file: '/models/env/trees/dry_tree_vurvur_house_5.glb', targetHeight: 8, variant: 'default' },
   { id: 'env_dry_grass', file: '/models/env/trees/dry_realistic_grass_lods_1.glb', targetHeight: 2, variant: 'default' },
-  { id: 'env_peak_cliff_mountain_rock', file: '/models/env/rocks/peak_cliff_mountain_rock.glb', targetHeight: 42.0, variant: 'peak_cliff' },
+  { id: 'env_peak_cliff_mountain_rock', file: '/models/env/rocks/peak_cliff_mountain_rock.glb', targetHeight: 46.0, variant: 'peak_cliff' },
 
   // Detailed PBR Rocks, Horizon Ridgelines & Foliage
   { id: 'santa_cruz_ridgeline', file: '/models/env/rocks/santa_cruz_ridgeline.glb', targetHeight: 24.0, variant: 'campus_pbr' },
@@ -213,12 +214,35 @@ const textureLoader = new THREE.TextureLoader();
 const cachedTextures = new Map<string, THREE.Texture>();
 const envAssetCache = new Map<EnvModelId, NormalizedEnvAsset>();
 const envPreloadPromises = new Map<TrackTheme, Promise<void>>();
+const envCompletedSteps = new Map<TrackTheme, number>();
+const envStepListeners = new Map<TrackTheme, Set<() => void>>();
 const completedThemes = new Set<TrackTheme>();
 const pendingEnvLoads = new Map<EnvModelId, Promise<void>>();
 const parsedGlbSceneCache = new Map<string, Promise<THREE.Group>>();
 let envLoader: GLTFLoader | null = null;
 let envKtx2Loader: KTX2Loader | null = null;
 let envKtx2Detected = false;
+
+function withEnvTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer =
+      typeof window !== 'undefined'
+        ? window.setTimeout(() => reject(new Error(`Timed out after ${ms}ms loading ${label}`)), ms)
+        : setTimeout(() => reject(new Error(`Timed out after ${ms}ms loading ${label}`)), ms);
+    promise.then(
+      (val) => {
+        if (typeof window !== 'undefined') window.clearTimeout(timer);
+        else clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        if (typeof window !== 'undefined') window.clearTimeout(timer);
+        else clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
 
 export function initEnvKtx2Support(renderer: THREE.WebGLRenderer): void {
   if (envKtx2Detected) return;
@@ -238,43 +262,87 @@ export function initEnvKtx2Support(renderer: THREE.WebGLRenderer): void {
 }
 
 const COMMON_ENV_MODEL_IDS: readonly EnvModelId[] = [
-  'race_drag_start_and_finish_line', 'grandstand_covered', 'pits_garage', 'pits_office',
-  'banner_tower', 'billboard', 'flag_checkers', 'light_post', 'tent',
-  'barrier_red', 'barrier_white', 'pylon', 'traffic_cone', 'tyre_barrier',
-  'campus_planter_box', 'shrub_manicured_hedge', 'courtyard_landscape_berm',
-  'campus_snack_cart', 'campus_cafe_set', 'campus_market_umbrella',
-  'campus_jump_ramp', 'campus_landing_ramp', 'campus_bridge',
+  'race_drag_start_and_finish_line',
+  'light_post',
+  'barrier_red',
+  'barrier_white',
+  'pylon',
+  'traffic_cone',
+  'tyre_barrier',
+  'campus_planter_box',
+  'shrub_manicured_hedge',
+  'campus_bridge',
 ];
 
 const THEME_ENV_MODEL_IDS: Record<TrackTheme, readonly EnvModelId[]> = {
   alpine: [
-    'pine_tall_a', 'pine_round', 'rock_large', 'env_spruce_trees', 'env_lowpoly_tree', 'env_stylized_rocks',
-    'env_peak_cliff_mountain_rock', 'santa_cruz_ridgeline', 'tree_coast_redwood', 'tree_coast_live_oak',
-    'sierra_granite_boulder_a', 'sierra_granite_boulder_b', 'ornamental_grass_plume', 'campus_office_pavilion',
+    'env_spruce_trees',
+    'env_peak_cliff_mountain_rock',
+    'santa_cruz_ridgeline',
+    'tree_coast_redwood',
+    'tree_coast_live_oak',
+    'shrub_coastal_cluster',
+    'sierra_granite_boulder_a',
+    'sierra_granite_boulder_b',
+    'ornamental_grass_plume',
+    'bay_view_canopy_pavilion',
+    'campus_office_pavilion_v6',
     'bayou_shack',
   ],
   sunset: [
-    'canyon_rock', 'cactus_tall', 'cactus_short', 'env_dry_tree', 'env_dry_grass',
-    'env_peak_cliff_mountain_rock', 'santa_cruz_ridgeline', 'sierra_granite_boulder_a', 'sierra_granite_boulder_b',
-    'ornamental_grass_plume', 'shrub_coastal_cluster', 'army_tent', 'guard_tower',
+    'env_dry_tree',
+    'env_peak_cliff_mountain_rock',
+    'santa_cruz_ridgeline',
+    'sierra_granite_boulder_a',
+    'sierra_granite_boulder_b',
+    'ornamental_grass_plume',
+    'shrub_coastal_cluster',
+    'army_tent',
+    'guard_tower',
   ],
   midnight: [
-    'skyscraper_a', 'skyscraper_b', 'skyscraper_c', 'building_a',
-    'gradient_canopy_building', 'campus_office_pavilion_v6', 'bay_view_canopy_pavilion',
-    'shoreline_amphitheatre', 'courtyard_berm', 'ornamental_grass_plume', 'pinwheel',
+    'skyscraper_a',
+    'skyscraper_b',
+    'skyscraper_c',
+    'building_a',
+    'gradient_canopy_building',
+    'campus_office_pavilion_v6',
+    'bay_view_canopy_pavilion',
+    'shoreline_amphitheatre',
+    'courtyard_landscape_berm',
+    'ornamental_grass_plume',
   ],
   coastal: [
-    'pine_tall_a', 'pine_round', 'rock_large', 'env_palm_tree', 'env_stylized_rocks',
-    'env_peak_cliff_mountain_rock', 'santa_cruz_ridgeline', 'tree_coast_live_oak', 'tree_coast_redwood',
-    'shrub_coastal_cluster', 'ornamental_grass_plume', 'sierra_granite_boulder_a', 'sierra_granite_boulder_b',
-    'shoreline_amphitheatre', 'bay_view_canopy_pavilion', 'campus_office_pavilion_v6', 'pink_flamingo', 'pinwheel',
-    'bayou_shack', 'guard_tower',
+    'env_palm_tree',
+    'env_peak_cliff_mountain_rock',
+    'santa_cruz_ridgeline',
+    'tree_coast_live_oak',
+    'tree_coast_redwood',
+    'shrub_coastal_cluster',
+    'ornamental_grass_plume',
+    'sierra_granite_boulder_a',
+    'sierra_granite_boulder_b',
+    'shoreline_amphitheatre',
+    'bay_view_canopy_pavilion',
+    'campus_office_pavilion_v6',
+    'bayou_shack',
+    'guard_tower',
   ],
   sakura: [
-    'env_spruce_trees', 'env_stylized_rocks', 'env_peak_cliff_mountain_rock', 'santa_cruz_ridgeline',
-    'sierra_granite_boulder_a', 'sierra_granite_boulder_b', 'ornamental_grass_plume',
-    'sakura_statue', 'sakura_cherry_trees', 'sakura_chinese_architecture', 'sakura_fantasy_architecture',
-    'sakura_chinese_hall', 'sakura_japanese_temple', 'sakura_lamp_pagoda', 'sakura_drum',
+    'env_spruce_trees',
+    'env_peak_cliff_mountain_rock',
+    'santa_cruz_ridgeline',
+    'sierra_granite_boulder_a',
+    'sierra_granite_boulder_b',
+    'ornamental_grass_plume',
+    'sakura_statue',
+    'sakura_cherry_trees',
+    'sakura_chinese_architecture',
+    'sakura_fantasy_architecture',
+    'sakura_chinese_hall',
+    'sakura_japanese_temple',
+    'sakura_lamp_pagoda',
+    'sakura_drum',
   ],
 };
 
@@ -312,13 +380,7 @@ export const OPEN_WORLD_ENV_MODEL_IDS: readonly EnvModelId[] = [
   'campus_jump_ramp',
   'campus_landing_ramp',
   'campus_planter_box',
-  'courtyard_berm',
   'courtyard_landscape_berm',
-  'pink_flamingo',
-  'pinwheel',
-  'campus_snack_cart',
-  'campus_cafe_set',
-  'campus_market_umbrella',
   'sakura_statue',
   'sakura_cherry_trees',
   'sakura_chinese_architecture',
@@ -378,7 +440,7 @@ async function loadTextureCached(
     return existing;
   }
   try {
-    const tex = await textureLoader.loadAsync(url);
+    const tex = await withEnvTimeout(textureLoader.loadAsync(url), 15_000, url);
     configureTexture(tex, repeatX, repeatY, true);
     cachedTextures.set(key, tex);
     return tex;
@@ -463,123 +525,133 @@ function upgradeMaterialForPbr(
     origEmissiveMap.colorSpace = THREE.SRGBColorSpace;
   }
 
-  let roughness = isCampusPbr ? (stdOrig.roughness ?? 0.85) : 0.78;
-  let metalness = isCampusPbr ? (stdOrig.metalness ?? 0.05) : 0.08;
+  let roughness = isCampusPbr ? (stdOrig.roughness ?? 0.88) : 0.86;
+  let metalness = isCampusPbr ? (stdOrig.metalness ?? 0.03) : 0.04;
   let emissiveHex =
     isCampusPbr && stdOrig.emissive ? stdOrig.emissive.getHex() : 0x000000;
   let emissiveIntensity = isCampusPbr ? (stdOrig.emissiveIntensity ?? 1.0) : 0;
-  let envMapIntensity = 0.55;
+  let envMapIntensity = 0.16;
 
   if (variant === 'campus_foliage') {
-    envMapIntensity = 0.22;
+    envMapIntensity = 0.08;
+    roughness = Math.max(roughness, 0.88);
+    metalness = Math.min(metalness, 0.02);
   } else if (variant === 'campus_pbr') {
-    envMapIntensity = 0.58;
+    envMapIntensity = 0.18;
+    if (!roughnessMap) roughness = Math.max(roughness, 0.78);
+    if (!metalnessMap) metalness = Math.min(metalness, 0.08);
   } else if (variant === 'campus_arch') {
-    envMapIntensity = 0.76;
+    envMapIntensity = 0.28;
+    if (!roughnessMap) roughness = Math.max(roughness, 0.64);
+    if (!metalnessMap) metalness = Math.min(metalness, 0.22);
     if (origEmissiveMap || (emissiveHex !== 0x000000 && specId !== 'santa_cruz_ridgeline')) {
       emissiveIntensity = Math.max(0.45, emissiveIntensity);
     }
   } else if (variant === 'alpine_tree') {
-    envMapIntensity = 0.12;
+    envMapIntensity = 0.08;
     if (name.includes('leaf')) {
       baseColor.setHex(0x1b4729);
-      roughness = 0.9;
+      roughness = 0.94;
       metalness = 0.0;
     } else if (name.includes('bark')) {
       baseColor.setHex(0x3d281b);
-      roughness = 0.95;
+      roughness = 0.96;
       metalness = 0.0;
     }
   } else if (variant === 'alpine_rock') {
-    envMapIntensity = 0.14;
+    envMapIntensity = 0.1;
     if (name.includes('grass')) {
-      baseColor.setHex(0x34542d);
-      roughness = 0.92;
-      metalness = 0.02;
+      baseColor.setHex(0x2f4f28);
+      roughness = 0.95;
+      metalness = 0.01;
     } else {
-      baseColor.setHex(0x535c69);
-      roughness = 0.88;
-      metalness = 0.04;
+      baseColor.setHex(0x4c5563);
+      roughness = 0.94;
+      metalness = 0.01;
     }
   } else if (variant === 'canyon_rock') {
-    envMapIntensity = 0.14;
-    if (name.includes('grass')) baseColor.setHex(0x9e5430);
-    else if (name.includes('dirt')) baseColor.setHex(0x803c21);
-    else baseColor.setHex(0x5c2b1a);
-    roughness = 0.92;
-    metalness = 0.02;
+    envMapIntensity = 0.1;
+    if (name.includes('grass')) baseColor.setHex(0x914b27);
+    else if (name.includes('dirt')) baseColor.setHex(0x75351b);
+    else baseColor.setHex(0x522515);
+    roughness = 0.95;
+    metalness = 0.01;
   } else if (variant === 'peak_cliff') {
-    envMapIntensity = 0.24;
-    roughness = 0.9;
-    metalness = 0.03;
+    baseColor.multiplyScalar(0.68);
+    envMapIntensity = 0.06;
+    roughness = 0.98;
+    metalness = 0.0;
   } else if (variant === 'cactus') {
-    envMapIntensity = 0.14;
-    baseColor.setHex(0x2f5e2c);
-    roughness = 0.84;
-    metalness = 0.02;
+    envMapIntensity = 0.08;
+    baseColor.setHex(0x295626);
+    roughness = 0.9;
+    metalness = 0.01;
   } else if (variant === 'gantry') {
     if (name.includes('grey') || name.includes('default')) {
       baseColor.setHex(0x252e3d);
-      roughness = 0.36;
-      metalness = 0.72;
-      envMapIntensity = 0.75;
+      roughness = 0.52;
+      metalness = 0.55;
+      envMapIntensity = 0.34;
     } else if (name.includes('road')) {
       baseColor.setHex(0x161c26);
-      roughness = 0.55;
-      metalness = 0.4;
+      roughness = 0.68;
+      metalness = 0.25;
+      envMapIntensity = 0.2;
     } else if (name.includes('red')) {
       baseColor.setHex(0xef4444);
       emissiveHex = 0xff2e1f;
-      emissiveIntensity = 1.5;
-      roughness = 0.25;
+      emissiveIntensity = 1.4;
+      roughness = 0.32;
+      envMapIntensity = 0.26;
     }
   } else if (variant === 'light_post') {
+    envMapIntensity = 0.28;
     if (name.includes('grey')) {
       baseColor.setHex(0x2d3a4b);
-      roughness = 0.38;
-      metalness = 0.68;
+      roughness = 0.52;
+      metalness = 0.52;
     } else if (name.includes('default')) {
       baseColor.setHex(0x58667a);
-      roughness = 0.45;
-      metalness = 0.55;
+      roughness = 0.6;
+      metalness = 0.38;
     } else if (name.includes('pylon')) {
       baseColor.setHex(0xfffbeb);
       emissiveHex = 0xfff3cf;
-      emissiveIntensity = 2.1;
-      roughness = 0.18;
+      emissiveIntensity = 2.0;
+      roughness = 0.22;
     }
   } else if (variant === 'racing_prop' || variant === 'barrier_white') {
-    envMapIntensity = 0.35;
+    envMapIntensity = 0.18;
     if (name.includes('glass')) {
       baseColor.setHex(0x1e293b);
-      roughness = 0.12;
-      metalness = 0.85;
-      envMapIntensity = 0.95;
+      roughness = 0.16;
+      metalness = 0.68;
+      envMapIntensity = 0.65;
     } else if (name.includes('red')) {
       baseColor.setHex(0xc92525);
-      roughness = 0.5;
-      metalness = 0.14;
+      roughness = 0.68;
+      metalness = 0.06;
     } else if (name.includes('pylon')) {
       baseColor.setHex(0xeb6714);
-      roughness = 0.45;
-      metalness = 0.08;
-    } else if (name.includes('grey')) {
-      baseColor.setHex(variant === 'barrier_white' ? 0xcad3de : 0x566475);
-      roughness = 0.58;
-      metalness = variant === 'barrier_white' ? 0.1 : 0.32;
-    } else if (name.includes('default')) {
-      baseColor.setHex(0xb8c2cf);
       roughness = 0.66;
-      metalness = 0.16;
+      metalness = 0.04;
+    } else if (name.includes('grey')) {
+      baseColor.setHex(variant === 'barrier_white' ? 0xadb7c4 : 0x4c5969);
+      roughness = 0.78;
+      metalness = variant === 'barrier_white' ? 0.04 : 0.16;
+    } else if (name.includes('default')) {
+      baseColor.setHex(0xa3aebd);
+      roughness = 0.82;
+      metalness = 0.06;
     } else if (name.includes('road')) {
       baseColor.setHex(0x242a36);
-      roughness = 0.74;
-      metalness = 0.14;
+      roughness = 0.86;
+      metalness = 0.04;
     }
   } else if (variant === 'night_city') {
-    roughness = 0.44;
-    metalness = 0.36;
-    envMapIntensity = 0.72;
+    roughness = 0.54;
+    metalness = 0.26;
+    envMapIntensity = 0.36;
     if (map) {
       baseColor.setHex(0xaab7c7);
       emissiveHex = 0x5ec2f5;
@@ -643,11 +715,10 @@ function normalizeEnvModel(
   const wrapper = new THREE.Group();
   const inner = sceneRoot;
 
-  if (spec.id === 'race_drag_start_and_finish_line') {
-    inner.rotation.y = Math.PI / 2;
-  } else if (spec.id === 'campus_jump_ramp') {
-    // Source GLB has high lip at -Z and entry base at +Z; rotate 180° so +Z is the forward launch lip
-    inner.rotation.y = Math.PI;
+  const orientationFix = getEnvModelOrientationFix(spec.id);
+  if (orientationFix) {
+    inner.rotation.order = 'YXZ';
+    inner.rotation.set(orientationFix.rotX, orientationFix.rotY, orientationFix.rotZ);
   }
 
   inner.traverse((obj) => {
@@ -673,13 +744,16 @@ function normalizeEnvModel(
   inner.updateMatrixWorld(true);
 
   const scaledBox = new THREE.Box3().setFromObject(inner);
+  const scaledSize = new THREE.Vector3();
+  scaledBox.getSize(scaledSize);
   const center = new THREE.Vector3();
   scaledBox.getCenter(center);
 
-  // Center X/Z at 0 and sit bottom flush at Y = 0
+  // Center X/Z at 0 and sit bottom flush at Y = 0 (with optional scan-skirt sink for photogrammetry cliffs)
+  const groundSink = orientationFix ? scaledSize.y * orientationFix.groundSinkRatio : 0;
   inner.position.x -= center.x;
   inner.position.z -= center.z;
-  inner.position.y -= scaledBox.min.y;
+  inner.position.y -= scaledBox.min.y + groundSink;
 
   wrapper.add(inner);
   wrapper.updateMatrixWorld(true);
@@ -905,9 +979,13 @@ async function loadParsedGlbScene(file: string): Promise<{ scene: THREE.Group; r
     });
     resolvedRelPath = relativePath;
     const resourcePath = getResourceBasePathForEnvModels(fromCdn);
-    const gltf = await new Promise<{ scene: THREE.Group }>((resolve, reject) => {
-      loader.parse(buffer, resourcePath, (parsed) => resolve(parsed), reject);
-    });
+    const gltf = await withEnvTimeout(
+      new Promise<{ scene: THREE.Group }>((resolve, reject) => {
+        loader.parse(buffer, resourcePath, (parsed) => resolve(parsed), reject);
+      }),
+      20_000,
+      file,
+    );
     return gltf.scene;
   })();
   parsedGlbSceneCache.set(file, parsePromise);
@@ -945,9 +1023,13 @@ async function loadEnvironmentModel(spec: EnvModelSpec): Promise<void> {
       validateGlb: true,
     });
     const resourcePath = getResourceBasePathForEnvModels(fromCdn);
-    const gltf = await new Promise<{ scene: THREE.Group }>((resolve, reject) => {
-      loader.parse(buffer, resourcePath, (parsed) => resolve(parsed), reject);
-    });
+    const gltf = await withEnvTimeout(
+      new Promise<{ scene: THREE.Group }>((resolve, reject) => {
+        loader.parse(buffer, resourcePath, (parsed) => resolve(parsed), reject);
+      }),
+      20_000,
+      spec.file,
+    );
     const normalized = normalizeEnvModel(spec, gltf.scene);
     envAssetCache.set(spec.id, normalized);
     recordGlbLoaded(relativePath);
@@ -978,16 +1060,49 @@ export async function preloadEnvironmentAssets(
   theme: TrackTheme = 'alpine',
   onStep?: () => void,
 ): Promise<void> {
+  if (completedThemes.has(theme)) {
+    if (onStep) {
+      const total = getEnvironmentPreloadStepCount(theme);
+      for (let i = 0; i < total; i++) onStep();
+    }
+    return;
+  }
+
+  let listeners = envStepListeners.get(theme);
+  if (!listeners) {
+    listeners = new Set();
+    envStepListeners.set(theme, listeners);
+  }
+  if (onStep) {
+    const completedSoFar = envCompletedSteps.get(theme) ?? 0;
+    for (let i = 0; i < completedSoFar; i++) {
+      onStep();
+    }
+    listeners.add(onStep);
+  }
+
   const existing = envPreloadPromises.get(theme);
-  if (existing) return existing;
+  if (existing) {
+    return existing.finally(() => {
+      if (onStep) envStepListeners.get(theme)?.delete(onStep);
+    });
+  }
+
+  envCompletedSteps.set(theme, 0);
+  const emitStep = () => {
+    envCompletedSteps.set(theme, (envCompletedSteps.get(theme) ?? 0) + 1);
+    const activeListeners = envStepListeners.get(theme);
+    if (!activeListeners) return;
+    for (const cb of activeListeners) cb();
+  };
 
   const promise = (async () => {
     const terrain = TERRAIN_TEXTURE_BY_THEME[theme];
     const textureTasks: Promise<unknown>[] = [
-      loadTextureCached(terrain.key, TEX_URLS[terrain.key], terrain.repeatX, terrain.repeatY).then(() => onStep?.()),
-      loadTextureCached('garageFloor', TEX_URLS.midnightTerrain, 12, 12).then(() => onStep?.()),
-      loadTextureCached('asphalt', TEX_URLS.asphalt, 2, 1).then(() => onStep?.()),
-      loadTextureCached('concrete', TEX_URLS.concrete, 2, 1).then(() => onStep?.()),
+      loadTextureCached(terrain.key, TEX_URLS[terrain.key], terrain.repeatX, terrain.repeatY).then(() => emitStep()),
+      loadTextureCached('garageFloor', TEX_URLS.midnightTerrain, 12, 12).then(() => emitStep()),
+      loadTextureCached('asphalt', TEX_URLS.asphalt, 2, 1).then(() => emitStep()),
+      loadTextureCached('concrete', TEX_URLS.concrete, 2, 1).then(() => emitStep()),
     ];
 
     const specs = getEnvironmentModelSpecs(theme);
@@ -1000,7 +1115,7 @@ export async function preloadEnvironmentAssets(
         } catch (err) {
           console.warn(`Failed to preload env GLB ${spec.file}:`, err);
         } finally {
-          onStep?.();
+          emitStep();
         }
       }
     };
@@ -1010,10 +1125,14 @@ export async function preloadEnvironmentAssets(
     );
     await Promise.all([...textureTasks, ...modelTasks]);
     completedThemes.add(theme);
-  })();
+  })().finally(() => {
+    envStepListeners.delete(theme);
+  });
 
   envPreloadPromises.set(theme, promise);
-  return promise;
+  return promise.finally(() => {
+    if (onStep) envStepListeners.get(theme)?.delete(onStep);
+  });
 }
 
 let openWorldPreloadPromise: Promise<void> | null = null;

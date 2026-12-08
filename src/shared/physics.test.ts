@@ -488,9 +488,42 @@ test('weather presets resolve distinct RaceEngine lighting, sky, road surface, a
     assert.equal(sunny.hasRain, false);
     assert.equal(sunny.hasSnow, false);
     assert.equal(sunny.showStars, false);
-    assert.ok(sunny.sunIntensity >= 1.9);
-    assert.ok(sunny.roadRoughness >= 0.4);
+    assert.ok(sunny.sunIntensity >= 2.5, 'Sunny key light should create strong outdoor contrast');
+    const keyFillRatio = sunny.sunIntensity / sunny.hemiIntensity;
+    assert.ok(
+      keyFillRatio >= 4.0 && keyFillRatio <= 6.5,
+      `Sunny key-to-fill ratio should stay balanced for crisp readable shadows, got ${keyFillRatio}`,
+    );
+    assert.ok(sunny.envMapIntensity <= 0.46, 'Outdoor IBL must stay controlled to avoid washed-out glare');
+    assert.ok(sunny.roadRoughness >= 0.8, 'Dry sunny asphalt should be matte tarmac');
+    assert.ok(sunny.roadMetalness <= 0.05, 'Dry sunny asphalt should not be metallic');
+    assert.ok(sunny.roadEnvIntensity <= 0.3, 'Dry sunny asphalt should not reflect like a mirror');
+    assert.ok(sunny.bloomThreshold >= 0.93, 'Sunny bloom should only catch intense highlights');
     assert.ok(sunny.puddleIntensity <= 0.1);
+
+    for (const preset of [sunny, cloudy, rainy, storm, sunset, night, foggy, snowy]) {
+      assert.ok(
+        preset.envMapIntensity > 0 && preset.envMapIntensity <= 0.5,
+        `Outdoor envMapIntensity should stay <= 0.50 for ${theme}/${preset.weather}, got ${preset.envMapIntensity}`,
+      );
+      assert.ok(
+        preset.brightness >= 0,
+        `Brightness should stay non-negative to avoid shadow crushing for ${theme}/${preset.weather}`,
+      );
+    }
+
+    const { applyFilmicContrastGrade } = await import('./weather');
+    const negOut = applyFilmicContrastGrade([-0.2, 0.0, 0.000001], 0.0, sunny.contrast, sunny.saturation);
+    const shadowOut = applyFilmicContrastGrade([0.015, 0.018, 0.022], 0.0, sunny.contrast, sunny.saturation);
+    const asphaltOut = applyFilmicContrastGrade([0.16, 0.17, 0.18], 0.0, sunny.contrast, sunny.saturation);
+    const hiOut = applyFilmicContrastGrade([0.85, 0.9, 1.4], 0.0, sunny.contrast, sunny.saturation);
+    for (const triple of [negOut, shadowOut, asphaltOut, hiOut]) {
+      for (const ch of triple) {
+        assert.ok(Number.isFinite(ch) && ch >= 0 && ch <= 1, `Expected finite [0,1] channel, got ${ch}`);
+      }
+    }
+    assert.ok(negOut[0] === 0 && shadowOut[0] > 0, 'Shadows must remain visible and never invert to white');
+    assert.ok(shadowOut[0] < asphaltOut[0] && asphaltOut[0] < hiOut[0], 'Contrast curve must remain strictly monotonic');
 
     assert.equal(cloudy.skyMode, 'cloudy');
     assert.equal(cloudy.hasRain, false);
