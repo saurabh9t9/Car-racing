@@ -1,12 +1,18 @@
+import { clampFinite } from './math';
+
 export type HudElementId =
   | 'stats'
   | 'speedo'
   | 'settingsBtn'
   | 'muteBtn'
   | 'pauseBtn'
+  | 'cameraBtn'
+  | 'recoverBtn'
   | 'minimap'
   | 'throttleBtn'
   | 'brakeBtn'
+  | 'nitroBtn'
+  | 'handbrakeBtn'
   | 'ramLeftBtn'
   | 'ramRightBtn'
   | 'steerLeftBtn'
@@ -27,9 +33,13 @@ export const HUD_ELEMENT_IDS: HudElementId[] = [
   'settingsBtn',
   'muteBtn',
   'pauseBtn',
+  'cameraBtn',
+  'recoverBtn',
   'minimap',
   'throttleBtn',
   'brakeBtn',
+  'nitroBtn',
+  'handbrakeBtn',
   'ramLeftBtn',
   'ramRightBtn',
   'steerLeftBtn',
@@ -42,9 +52,13 @@ export const HUD_ELEMENT_LABELS: Record<HudElementId, string> = {
   settingsBtn: 'HUD Gear',
   muteBtn: 'Audio',
   pauseBtn: 'Pause',
+  cameraBtn: 'Camera',
+  recoverBtn: 'Recover',
   minimap: 'Minimap',
   throttleBtn: 'Throttle',
   brakeBtn: 'Brake',
+  nitroBtn: 'Nitro',
+  handbrakeBtn: 'Drift Toggle',
   ramLeftBtn: 'Ram Left',
   ramRightBtn: 'Ram Right',
   steerLeftBtn: 'Steer Left',
@@ -71,19 +85,18 @@ export function createDefaultHudSettings(): HudSettings {
     settingsBtn: { ...DEFAULT_CFG },
     muteBtn: { ...DEFAULT_CFG },
     pauseBtn: { ...DEFAULT_CFG },
+    cameraBtn: { ...DEFAULT_CFG },
+    recoverBtn: { ...DEFAULT_CFG },
     minimap: { ...DEFAULT_CFG },
     throttleBtn: { ...DEFAULT_CFG },
     brakeBtn: { ...DEFAULT_CFG },
+    nitroBtn: { ...DEFAULT_CFG },
+    handbrakeBtn: { ...DEFAULT_CFG },
     ramLeftBtn: { ...DEFAULT_CFG },
     ramRightBtn: { ...DEFAULT_CFG },
     steerLeftBtn: { ...DEFAULT_CFG },
     steerRightBtn: { ...DEFAULT_CFG },
   };
-}
-
-function clamp(val: number, min: number, max: number): number {
-  if (!Number.isFinite(val)) return min;
-  return Math.max(min, Math.min(max, val));
 }
 
 export function clampHudElementConfig(
@@ -93,28 +106,28 @@ export function clampHudElementConfig(
   if (!raw || typeof raw !== 'object') return { ...fallback };
   return {
     offsetX: Number(
-      clamp(
+      clampFinite(
         typeof raw.offsetX === 'number' ? raw.offsetX : fallback.offsetX,
         HUD_LIMITS.offsetMin,
         HUD_LIMITS.offsetMax,
       ).toFixed(1),
     ),
     offsetY: Number(
-      clamp(
+      clampFinite(
         typeof raw.offsetY === 'number' ? raw.offsetY : fallback.offsetY,
         HUD_LIMITS.offsetMin,
         HUD_LIMITS.offsetMax,
       ).toFixed(1),
     ),
     scale: Number(
-      clamp(
+      clampFinite(
         typeof raw.scale === 'number' ? raw.scale : fallback.scale,
         HUD_LIMITS.scaleMin,
         HUD_LIMITS.scaleMax,
       ).toFixed(2),
     ),
     opacity: Number(
-      clamp(
+      clampFinite(
         typeof raw.opacity === 'number' ? raw.opacity : fallback.opacity,
         HUD_LIMITS.opacityMin,
         HUD_LIMITS.opacityMax,

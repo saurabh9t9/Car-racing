@@ -70,51 +70,10 @@ export async function apiFetch(input: RequestInfo | URL, init?: RequestInit): Pr
   return res;
 }
 
-export interface PasswordStrengthResult {
-  score: 0 | 1 | 2 | 3 | 4;
-  label: 'Too weak' | 'Weak' | 'Fair' | 'Strong' | 'Very strong';
-  checks: {
-    minLength: boolean;
-    hasLower: boolean;
-    hasUpper: boolean;
-    hasNumber: boolean;
-    hasSymbol: boolean;
-  };
-  valid: boolean;
-}
-
-export function evaluatePasswordStrength(password: string): PasswordStrengthResult {
-  const checks = {
-    minLength: password.length >= 8,
-    hasLower: /[a-z]/.test(password),
-    hasUpper: /[A-Z]/.test(password),
-    hasNumber: /[0-9]/.test(password),
-    hasSymbol: /[^a-zA-Z0-9]/.test(password),
-  };
-
-  let raw = 0;
-  if (checks.minLength) raw++;
-  if (checks.hasLower && checks.hasUpper) raw++;
-  if (checks.hasNumber) raw++;
-  if (checks.hasSymbol || password.length >= 12) raw++;
-
-  const score = Math.min(4, Math.max(0, raw)) as 0 | 1 | 2 | 3 | 4;
-  const labels: Record<0 | 1 | 2 | 3 | 4, PasswordStrengthResult['label']> = {
-    0: 'Too weak',
-    1: 'Weak',
-    2: 'Fair',
-    3: 'Strong',
-    4: 'Very strong',
-  };
-
-  return {
-    score,
-    label: labels[score],
-    checks,
-    valid: checks.minLength && checks.hasLower && checks.hasUpper && checks.hasNumber,
-  };
-}
-
-export { isValidEmailAddress, normalizeEmail } from '../shared/validation';
-
-
+export {
+  evaluatePasswordStrength,
+  isValidEmailAddress,
+  normalizeEmail,
+  validatePasswordStrength,
+  type PasswordStrengthResult,
+} from '../shared/validation';

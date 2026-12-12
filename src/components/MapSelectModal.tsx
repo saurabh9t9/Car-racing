@@ -14,6 +14,7 @@ import Sun from 'lucide-react/dist/esm/icons/sun.js';
 import Sunset from 'lucide-react/dist/esm/icons/sunset.js';
 import X from 'lucide-react/dist/esm/icons/x.js';
 
+import { apiFetch } from '../lib/authApi';
 import { buildTrackCardMetrics, searchTracksByQuery } from '../shared/trackMath';
 import type { TrackDefinition, TrackTheme, WeatherPreset } from '../shared/types';
 import { WEATHER_PRESETS } from '../shared/weather';
@@ -116,7 +117,7 @@ export const MapSelectModal: React.FC<MapSelectModalProps> = ({
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       try {
-        const res = await fetch(`/api/tracks?q=${encodeURIComponent(q)}`, {
+        const res = await apiFetch(`/api/tracks?q=${encodeURIComponent(q)}`, {
           signal: controller.signal,
         });
         if (!res.ok) return;

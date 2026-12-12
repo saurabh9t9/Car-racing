@@ -2,8 +2,11 @@ import fs from 'fs';
 import fsp from 'fs/promises';
 import path from 'path';
 import type { ProjectGlbCatalogItem } from '../src/shared/types';
+import { collectFilesByExtensions } from './fsUtils';
 import { getSupabaseUrl } from './supabase';
 import { GAME_MODELS_BUCKET, getSupabaseStoragePublicBaseUrl } from '../src/shared/modelUrls';
+
+const GLB_EXTENSIONS = new Set(['.glb']);
 
 const ROOT_DIR = process.cwd();
 const MODELS_ROOT = path.resolve(ROOT_DIR, 'public', 'models');
@@ -64,23 +67,8 @@ async function writeCache(cache: Record<string, OptimizerCacheEntry>): Promise<v
   await fsp.writeFile(CACHE_PATH, JSON.stringify(cache, null, 2));
 }
 
-async function findGlbs(directory: string): Promise<string[]> {
-  const files: string[] = [];
-  let entries: fs.Dirent[] = [];
-  try {
-    entries = await fsp.readdir(directory, { withFileTypes: true });
-  } catch {
-    return files;
-  }
-  for (const entry of entries) {
-    const fullPath = path.join(directory, entry.name);
-    if (entry.isDirectory()) {
-      files.push(...(await findGlbs(fullPath)));
-    } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.glb')) {
-      files.push(fullPath);
-    }
-  }
-  return files;
+function findGlbs(directory: string): Promise<string[]> {
+  return collectFilesByExtensions(directory, GLB_EXTENSIONS);
 }
 
 function encodeUrlSegments(rel: string): string {

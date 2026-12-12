@@ -1,8 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import AlertCircle from 'lucide-react/dist/esm/icons/alert-circle.js';
 import ArrowRight from 'lucide-react/dist/esm/icons/arrow-right.js';
 import Check from 'lucide-react/dist/esm/icons/check.js';
-import CheckCircle2 from 'lucide-react/dist/esm/icons/check-circle-2.js';
 import Eye from 'lucide-react/dist/esm/icons/eye.js';
 import EyeOff from 'lucide-react/dist/esm/icons/eye-off.js';
 import Loader2 from 'lucide-react/dist/esm/icons/loader-2.js';
@@ -13,6 +11,7 @@ import {
   normalizeEmail,
 } from '../../lib/authApi';
 import { AuthShell, GoogleGlyph } from './AuthShell';
+import { AuthBanner, PasswordStrengthMeter } from './AuthFormParts';
 
 export const RegisterView: React.FC = () => {
   const {
@@ -41,15 +40,6 @@ export const RegisterView: React.FC = () => {
 
   const strength = useMemo(() => evaluatePasswordStrength(password), [password]);
   const visibleError = localError || authError;
-
-  const strengthColor =
-    strength.score <= 1
-      ? 'bg-red-500'
-      : strength.score === 2
-        ? 'bg-amber-400'
-        : strength.score === 3
-          ? 'bg-[#079FE0]'
-          : 'bg-emerald-400';
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -159,22 +149,15 @@ export const RegisterView: React.FC = () => {
         )}
 
         {visibleError && (
-          <div
-            role="alert"
-            data-testid="register-error-banner"
-            className="rounded-lg border border-red-500/40 bg-red-500/15 px-3 py-2 flex items-start gap-2 text-xs text-red-200"
-          >
-            <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
-            <span>{visibleError}</span>
-          </div>
+          <AuthBanner
+            variant="error"
+            message={visibleError}
+            testId="register-error-banner"
+            compact
+          />
         )}
 
-        {notice && (
-          <div className="rounded-lg border border-emerald-500/35 bg-emerald-500/12 px-3 py-2 flex items-start gap-2 text-xs text-emerald-200">
-            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-            <span>{notice}</span>
-          </div>
-        )}
+        {notice && <AuthBanner variant="success" message={notice} compact />}
 
         {verificationEmail ? (
           <div className="space-y-3">
@@ -285,29 +268,11 @@ export const RegisterView: React.FC = () => {
                   </button>
                 </div>
 
-                {/* Live Password Strength Meter */}
-                {password.length > 0 && (
-                  <div className="pt-0.5 space-y-1" data-testid="password-strength-meter">
-                    <div className="grid grid-cols-4 gap-1">
-                      {[1, 2, 3, 4].map((step) => (
-                        <div
-                          key={step}
-                          className={`h-1 rounded-full transition-colors ${
-                            strength.score >= step ? strengthColor : 'bg-white/10'
-                          }`}
-                        />
-                      ))}
-                    </div>
-                    <div className="flex items-center justify-between text-[11px] text-slate-400">
-                      <span>Strength: {strength.label}</span>
-                      <span className="flex items-center gap-2">
-                        <span className={strength.checks.minLength ? 'text-emerald-400' : ''}>8+ chars</span>
-                        <span className={strength.checks.hasUpper && strength.checks.hasLower ? 'text-emerald-400' : ''}>Aa</span>
-                        <span className={strength.checks.hasNumber ? 'text-emerald-400' : ''}>0-9</span>
-                      </span>
-                    </div>
-                  </div>
-                )}
+                <PasswordStrengthMeter
+                  password={password}
+                  strength={strength}
+                  testId="password-strength-meter"
+                />
               </div>
 
               <div className="space-y-1">

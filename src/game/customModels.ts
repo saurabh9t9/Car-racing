@@ -1,9 +1,12 @@
 import * as THREE from 'three';
-import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { KTX2Loader } from 'three/examples/jsm/loaders/KTX2Loader.js';
-import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
+import type { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import {
+  createConfiguredGltfLoader,
+  initSharedKtx2Support,
+  toFloat32Attribute,
+  withPromiseTimeout,
+} from './threeUtils';
 import {
   CAR_MODELS,
   collectStartupVehicleTargets,
@@ -85,24 +88,9 @@ const pendingModelLoads = new Map<string, Promise<THREE.Group | null>>();
 const pendingProgressListeners = new Map<string, Set<(ratio: number) => void>>();
 
 let sharedLoader: GLTFLoader | null = null;
-let sharedKtx2Loader: KTX2Loader | null = null;
-let sharedKtx2Detected = false;
 
 export function initCustomModelKtx2Support(renderer: THREE.WebGLRenderer): void {
-  if (sharedKtx2Detected) return;
-  try {
-    if (!sharedKtx2Loader) {
-      sharedKtx2Loader = new KTX2Loader();
-      sharedKtx2Loader.setTranscoderPath('/basis/');
-    }
-    sharedKtx2Loader.detectSupport(renderer);
-    sharedKtx2Detected = true;
-    if (sharedLoader) {
-      sharedLoader.setKTX2Loader(sharedKtx2Loader);
-    }
-  } catch {
-    // Ignore if KTX2 feature detection fails on software/fallback contexts
-  }
+  initSharedKtx2Support(renderer);
 }
 
 function getNavigatorConnection(): NetworkInfoLike | null {
@@ -141,37 +129,12 @@ export function getNetworkProfile(): NetworkProfile {
 }
 
 function withParseTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const timer =
-      typeof window !== 'undefined'
-        ? window.setTimeout(() => reject(new Error(`Timed out after ${ms}ms parsing ${label}`)), ms)
-        : setTimeout(() => reject(new Error(`Timed out after ${ms}ms parsing ${label}`)), ms);
-    promise.then(
-      (val) => {
-        if (typeof window !== 'undefined') window.clearTimeout(timer);
-        else clearTimeout(timer);
-        resolve(val);
-      },
-      (err) => {
-        if (typeof window !== 'undefined') window.clearTimeout(timer);
-        else clearTimeout(timer);
-        reject(err);
-      },
-    );
-  });
+  return withPromiseTimeout(promise, ms, `parsing ${label}`);
 }
 
 function getSharedLoader(): GLTFLoader {
   if (!sharedLoader) {
-    const loader = new GLTFLoader();
-    loader.setMeshoptDecoder(MeshoptDecoder);
-    const draco = new DRACOLoader();
-    draco.setDecoderPath('/draco/');
-    loader.setDRACOLoader(draco);
-    if (sharedKtx2Loader && sharedKtx2Detected) {
-      loader.setKTX2Loader(sharedKtx2Loader);
-    }
-    sharedLoader = loader;
+    sharedLoader = createConfiguredGltfLoader();
   }
   return sharedLoader;
 }
@@ -259,7 +222,7 @@ function dequantizeAndSanitizeCarMesh(mesh: THREE.Mesh): void {
       (attr as THREE.InterleavedBufferAttribute).isInterleavedBufferAttribute;
 
     if (attrName === 'tangent') {
-      const f32 = needsFloat32 ? toFloat32Attr(attr) : (attr as THREE.BufferAttribute);
+      const f32 = needsFloat32 ? toFloat32Attribute(attr) : (attr as THREE.BufferAttribute);
       let badTangent = false;
       for (let i = 0; i < f32.count; i++) {
         const tx = f32.getX(i);
@@ -279,7 +242,7 @@ function dequantizeAndSanitizeCarMesh(mesh: THREE.Mesh): void {
     }
 
     if (needsFloat32) {
-      geo.setAttribute(attrName, toFloat32Attr(attr));
+      geo.setAttribute(attrName, toFloat32Attribute(attr));
       if (attrName === 'position') positionChanged = true;
     }
   }
@@ -616,85 +579,104 @@ function computeVisibleBounds(root: THREE.Object3D, excludeTransparent = false):
   return box;
 }
 
+interface TurboDrifterRigExtras {
+  version?: number;
+  normalized?: boolean;
+  wheelRigged?: boolean;
+}
+
+const PRESERVED_RIG_NODE_RE =
+  /^(Vehicle_Root|Chassis_Group|Front_Left_Steering_Pivot|Front_Right_Steering_Pivot|Front_Left_Wheel|Front_Right_Wheel|Rear_Left_Wheel|Rear_Right_Wheel|Front_Left_Wheel_Mesh|Front_Right_Wheel_Mesh|Rear_Left_Wheel_Mesh|Rear_Right_Wheel_Mesh|Aero_Spoiler_Stock|.*_Caliper)$/i;
+
+function isInsidePreservedRigSubtree(obj: THREE.Object3D): boolean {
+  let cur: THREE.Object3D | null = obj;
+  while (cur) {
+    if (
+      /Steering_Pivot|_Wheel(_Mesh)?$|Aero_Spoiler_Stock|_Caliper$|wheel|tire|rim|tyre/i.test(
+        cur.name || '',
+      )
+    ) {
+      return true;
+    }
+    cur = cur.parent;
+  }
+  return false;
+}
+
 function normalizeModelGroup(
   sceneRoot: THREE.Object3D,
   targetLength: number,
   maxWidth: number,
   yawOffset = 0,
   isSoftwareGl = false,
+  rigExtras?: TurboDrifterRigExtras | null,
 ): THREE.Group {
   const wrapper = new THREE.Group();
   const model = sceneRoot;
+  const isPreNormalizedRig = Boolean(rigExtras?.normalized);
 
   stripFloorPlanesAndTuneMaterials(model, isSoftwareGl);
 
-  if (yawOffset !== 0) {
-    model.rotation.y += yawOffset;
-  }
+  let appliedScale = 1;
+  if (!isPreNormalizedRig) {
+    if (yawOffset !== 0) {
+      model.rotation.y += yawOffset;
+    }
 
-  let box = computeVisibleBounds(model);
-  if (box.isEmpty()) {
-    box = new THREE.Box3().setFromObject(model);
-  }
-  const size = new THREE.Vector3();
-  box.getSize(size);
-
-  // If car was exported along X rather than Z, rotate 90 degrees so longest horizontal axis aligns with Z
-  if (size.x > size.z * 1.25) {
-    model.rotation.y += Math.PI * 0.5;
-    box = computeVisibleBounds(model);
+    let box = computeVisibleBounds(model);
+    if (box.isEmpty()) {
+      box = new THREE.Box3().setFromObject(model);
+    }
+    const size = new THREE.Vector3();
     box.getSize(size);
+
+    // If car was exported along X rather than Z, rotate 90 degrees so longest horizontal axis aligns with Z
+    if (size.x > size.z * 1.25) {
+      model.rotation.y += Math.PI * 0.5;
+      box = computeVisibleBounds(model);
+      box.getSize(size);
+    }
+
+    const longestZ = Math.max(size.z, 0.001);
+    const longestX = Math.max(size.x, 0.001);
+    appliedScale = Math.min(targetLength / longestZ, maxWidth / longestX);
+
+    model.scale.multiplyScalar(appliedScale);
+
+    let scaledBox = computeVisibleBounds(model, true);
+    if (scaledBox.isEmpty()) {
+      scaledBox = computeVisibleBounds(model, false);
+    }
+    if (scaledBox.isEmpty()) {
+      scaledBox = new THREE.Box3().setFromObject(model);
+    }
+    const scaledCenter = new THREE.Vector3();
+    scaledBox.getCenter(scaledCenter);
+
+    model.position.x -= scaledCenter.x;
+    model.position.z -= scaledCenter.z;
+    model.position.y -= scaledBox.min.y;
   }
-
-  const longestZ = Math.max(size.z, 0.001);
-  const longestX = Math.max(size.x, 0.001);
-  const scale = Math.min(targetLength / longestZ, maxWidth / longestX);
-
-  model.scale.multiplyScalar(scale);
-
-  let scaledBox = computeVisibleBounds(model, true);
-  if (scaledBox.isEmpty()) {
-    scaledBox = computeVisibleBounds(model, false);
-  }
-  if (scaledBox.isEmpty()) {
-    scaledBox = new THREE.Box3().setFromObject(model);
-  }
-  const scaledCenter = new THREE.Vector3();
-  scaledBox.getCenter(scaledCenter);
-
-  model.position.x -= scaledCenter.x;
-  model.position.z -= scaledCenter.z;
-  model.position.y -= scaledBox.min.y;
 
   model.updateMatrixWorld(true);
   model.traverse((obj) => {
     if ((obj as THREE.Mesh).isMesh) {
       const m = obj as THREE.Mesh;
       const rawR = typeof m.userData.rawBoundRadius === 'number' ? m.userData.rawBoundRadius : 1.0;
-      m.userData.boundRadius = rawR * scale;
+      m.userData.boundRadius = rawR * appliedScale;
       if (!isSoftwareGl) {
         m.castShadow = m.userData.boundRadius >= 0.22;
       }
     }
   });
 
+  if (isPreNormalizedRig) {
+    wrapper.userData.turboDrifterRig = rigExtras;
+  }
+
   wrapper.add(model);
   batchCarStaticMeshes(wrapper, isSoftwareGl);
   return wrapper;
-}
-
-function toFloat32Attr(attr: THREE.BufferAttribute | THREE.InterleavedBufferAttribute): THREE.BufferAttribute {
-  const count = attr.count;
-  const itemSize = attr.itemSize;
-  const out = new Float32Array(count * itemSize);
-  for (let i = 0; i < count; i++) {
-    const base = i * itemSize;
-    out[base] = attr.getX(i);
-    if (itemSize > 1) out[base + 1] = attr.getY(i);
-    if (itemSize > 2) out[base + 2] = attr.getZ(i);
-    if (itemSize > 3) out[base + 3] = attr.getW(i);
-  }
-  return new THREE.BufferAttribute(out, itemSize, false);
 }
 
 function reverseNonIndexedWinding(geo: THREE.BufferGeometry): void {
@@ -734,7 +716,7 @@ function normalizeCarGeometryForMerge(
         attr.normalized ||
         (attr as THREE.InterleavedBufferAttribute).isInterleavedBufferAttribute)
     ) {
-      geo.setAttribute(attrName, toFloat32Attr(attr));
+      geo.setAttribute(attrName, toFloat32Attribute(attr));
     }
   }
   geo.applyMatrix4(worldMatrix);
@@ -786,7 +768,7 @@ function batchCarStaticMeshes(wrapper: THREE.Group, isSoftwareGl: boolean): void
   wrapper.traverse((obj) => {
     if (!(obj as THREE.Mesh).isMesh || !obj.visible) return;
     const m = obj as THREE.Mesh;
-    if (/wheel|tire|rim|tyre/i.test(m.name)) return;
+    if (isInsidePreservedRigSubtree(m) || PRESERVED_RIG_NODE_RE.test(m.name || '')) return;
     if (Array.isArray(m.material) || !m.material) return;
     if (m.geometry?.drawRange && m.geometry.drawRange.count !== Infinity) return;
     const radius = typeof m.userData.boundRadius === 'number' ? m.userData.boundRadius : 1.0;
@@ -932,18 +914,22 @@ export function preloadCarModelById(
     try {
       const buffer = await fetchModelBufferWithCache(spec.file, notifyProgress);
       const gltf = await withParseTimeout(
-        new Promise<{ scene: THREE.Group }>((resolve, reject) => {
-          loader.parse(buffer, '', (res) => resolve(res), (err) => reject(err));
-        }),
+        new Promise<{ scene: THREE.Group; asset?: { extras?: { turboDrifterRig?: TurboDrifterRigExtras } } }>(
+          (resolve, reject) => {
+            loader.parse(buffer, '', (res) => resolve(res as unknown as { scene: THREE.Group; asset?: { extras?: { turboDrifterRig?: TurboDrifterRigExtras } } }), (err) => reject(err));
+          },
+        ),
         20_000,
         spec.file,
       );
+      const rigExtras = gltf.asset?.extras?.turboDrifterRig ?? null;
       const normalized = normalizeModelGroup(
         gltf.scene,
         4.6,
         2.08,
         spec.yawOffset ?? 0,
         isSoftwareGl,
+        rigExtras,
       );
       modelProtoCache.set(modelId, normalized);
       notifyProgress(1);
@@ -1052,7 +1038,10 @@ export async function preloadStartupAssets(
   const loadedIds: string[] = [];
 
   const discoveredVehicles = await fetchDiscoveredCatalogVehicles();
-  const vehicleTargets = collectStartupVehicleTargets(primaryId, botFleetIds, discoveredVehicles);
+  const allTargets = collectStartupVehicleTargets(primaryId, botFleetIds, discoveredVehicles);
+  // Load active player car + immediate 5 race/title bots eagerly so startup finishes fast;
+  // remaining Garage cars stream on demand & in background without blocking first paint.
+  const vehicleTargets = allTargets.slice(0, Math.min(6, allTargets.length));
 
   let envRatio = 0;
   let idbRatio = 0;
@@ -1074,7 +1063,7 @@ export async function preloadStartupAssets(
   emitPercent(1);
 
   const loadAllCarModels = async () => {
-    const concurrency = isSoftwareGl ? 2 : 4;
+    const concurrency = isSoftwareGl ? 2 : 3;
     let cursor = 0;
 
     const worker = async () => {

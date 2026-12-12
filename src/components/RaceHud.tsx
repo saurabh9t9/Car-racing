@@ -1,11 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import ArrowLeft from 'lucide-react/dist/esm/icons/arrow-left.js';
 import ArrowRight from 'lucide-react/dist/esm/icons/arrow-right.js';
+import Camera from 'lucide-react/dist/esm/icons/camera.js';
 import Cloud from 'lucide-react/dist/esm/icons/cloud.js';
 import CloudFog from 'lucide-react/dist/esm/icons/cloud-fog.js';
 import CloudLightning from 'lucide-react/dist/esm/icons/cloud-lightning.js';
 import CloudRain from 'lucide-react/dist/esm/icons/cloud-rain.js';
 import Compass from 'lucide-react/dist/esm/icons/compass.js';
+import Disc2 from 'lucide-react/dist/esm/icons/disc-2.js';
+import Flame from 'lucide-react/dist/esm/icons/flame.js';
 import Minus from 'lucide-react/dist/esm/icons/minus.js';
 import Moon from 'lucide-react/dist/esm/icons/moon.js';
 import Pause from 'lucide-react/dist/esm/icons/pause.js';
@@ -20,6 +23,7 @@ import Volume2 from 'lucide-react/dist/esm/icons/volume-2.js';
 import VolumeX from 'lucide-react/dist/esm/icons/volume-x.js';
 import X from 'lucide-react/dist/esm/icons/x.js';
 import type { AudioChannelId, AudioMixSettings } from '../shared/audioSettings';
+import { formatRaceTime } from '../shared/format';
 import type { GraphicsQuality } from '../shared/graphicsQuality';
 import {
   createDefaultHudSettings,
@@ -38,12 +42,41 @@ import {
 } from '../shared/openWorld';
 import { formatFpsDisplay, type PerformanceTelemetrySnapshot } from '../shared/perfTelemetry';
 import { compileTrack } from '../shared/trackMath';
-import type { TrackDefinition, TrackTheme, WeatherPreset } from '../shared/types';
+import type {
+  DrivingCameraMode,
+  SurfaceType,
+  TrackDefinition,
+  TrackTheme,
+  WeatherPreset,
+} from '../shared/types';
 import { WEATHER_PRESETS } from '../shared/weather';
 import type { HudTelemetry } from '../game/RaceEngine';
 import { GraphicsSettingsSection, MusicSettingsSection } from './SettingsModal';
 
-export type VirtualControlKey = 'throttle' | 'brake' | 'steerLeft' | 'steerRight';
+export type VirtualControlKey =
+  | 'throttle'
+  | 'brake'
+  | 'steerLeft'
+  | 'steerRight'
+  | 'nitro';
+
+const CAMERA_SHORT_LABELS: Record<DrivingCameraMode, string> = {
+  chase: 'CHASE',
+  hood: 'HOOD',
+  bumper: 'BUMPER',
+  far_chase: 'FAR',
+};
+
+const SURFACE_DISPLAY: Record<SurfaceType, { label: string; color: string }> = {
+  asphalt: { label: 'ASPHALT', color: '#94a3b8' },
+  wet_asphalt: { label: 'WET ROAD', color: '#38bdf8' },
+  grass: { label: 'GRASS', color: '#4ade80' },
+  dirt: { label: 'DIRT', color: '#d97706' },
+  sand: { label: 'SAND', color: '#fbbf24' },
+  snow: { label: 'SNOW', color: '#e0f2fe' },
+  shallow_water: { label: 'WATER', color: '#22d3ee' },
+  deep_water: { label: 'DEEP WATER', color: '#0ea5e9' },
+};
 
 const WEATHER_ICONS: Record<WeatherPreset, React.ComponentType<{ className?: string }>> = {
   sunny: Sun,
@@ -75,19 +108,17 @@ interface RaceHudProps {
   onToggleSettings: (open: boolean) => void;
   onToggleMute: () => void;
   onPause: () => void;
+  onCycleCamera: () => void;
+  onManualRecovery: () => void;
+  onToggleDrift: () => void;
+  onTriggerNitro: () => void;
   onMobileDash: (dir: -1 | 1) => void;
   onVirtualControl: (control: VirtualControlKey, pressed: boolean) => void;
   onWarpZone?: (zone: TrackTheme) => void;
   onChangeOpenWorldWeather?: (weather: WeatherPreset) => void;
 }
 
-export function formatRaceTime(ms: number): string {
-  const totalSec = Math.max(0, ms) / 1000;
-  const mins = Math.floor(totalSec / 60);
-  const secs = Math.floor(totalSec % 60);
-  const tenths = Math.floor((totalSec * 10) % 10);
-  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${tenths}`;
-}
+export { formatRaceTime };
 
 /** Crisp triple-chevron SVG matching the warm racing orange-amber capsule control style. */
 const TripleChevron: React.FC<{ direction: 'up' | 'down' | 'left' | 'right' }> = ({
@@ -272,21 +303,51 @@ const StaticSpeedoDial = React.memo(() => {
   );
 });
 
-/** Refined top-center inverted semi-circular cyan/red tachometer & digital speed readout. */
-const InvertedArcSpeedometer: React.FC<{ speedKmh: number }> = ({ speedKmh }) => {
-  const norm = Math.max(0, Math.min(1, speedKmh / 260));
-  const needleDeg = SPEEDO_START_DEG + norm * (SPEEDO_END_DEG - SPEEDO_START_DEG);
+/** Refined top-center inverted semi-circular tachometer, gear, nitro arc & digital speed readout. */
+const InvertedArcSpeedometer: React.FC<{
+  speedKmh: number;
+  gear: number;
+  rpm: number;
+  redlineRpm: number;
+  nitro: number;
+  nitroActive: boolean;
+  surface: SurfaceType;
+}> = ({ speedKmh, gear, rpm, redlineRpm, nitro, nitroActive, surface }) => {
+  const safeRedline = Math.max(4000, redlineRpm || 8000);
+  const rpmNorm = Math.max(0, Math.min(1, (rpm || 1200) / safeRedline));
+  const needleDeg = SPEEDO_START_DEG + rpmNorm * (SPEEDO_END_DEG - SPEEDO_START_DEG);
   const needleTip = speedoPolar(needleDeg, SPEEDO_RADIUS - 8);
   const baseHalfAngle = 2.4;
   const baseL = speedoPolar(needleDeg - baseHalfAngle, 42);
   const baseR = speedoPolar(needleDeg + baseHalfAngle, 42);
   const needlePoints = `${baseL.x.toFixed(1)},${baseL.y.toFixed(1)} ${needleTip.x.toFixed(1)},${needleTip.y.toFixed(1)} ${baseR.x.toFixed(1)},${baseR.y.toFixed(1)}`;
+  const gearLabel = gear < 0 ? 'R' : gear === 0 ? 'N' : String(gear);
+  const clampedNitro = Math.max(0, Math.min(1, nitro));
+  const nitroArcEnd = SPEEDO_START_DEG + clampedNitro * (SPEEDO_END_DEG - SPEEDO_START_DEG);
+  const surfaceInfo = surface !== 'asphalt' ? SURFACE_DISPLAY[surface] : null;
 
   return (
-    <div className="relative w-[160px] min-[480px]:w-[216px] sm:w-[276px] [@media(max-height:540px)]:w-[186px] h-[68px] min-[480px]:h-[90px] sm:h-[116px] [@media(max-height:540px)]:h-[78px] select-none pointer-events-none">
-      <svg viewBox="0 0 320 132" className="w-full h-full">
+    <div className="relative w-[166px] min-[480px]:w-[220px] sm:w-[276px] [@media(max-height:540px)]:w-[186px] h-[72px] min-[480px]:h-[94px] sm:h-[118px] [@media(max-height:540px)]:h-[80px] select-none pointer-events-none">
+      <svg viewBox="0 0 320 138" className="w-full h-full">
         <StaticSpeedoDial />
-        <polygon points={needlePoints} fill="#f87171" opacity="0.96" />
+        {/* Inner Nitro Gauge Arc */}
+        <path
+          d={speedoArcPath(SPEEDO_START_DEG, SPEEDO_END_DEG, SPEEDO_RADIUS - 18)}
+          fill="none"
+          stroke="rgba(14, 165, 233, 0.16)"
+          strokeWidth="3.2"
+          strokeLinecap="round"
+        />
+        {clampedNitro > 0.01 && (
+          <path
+            d={speedoArcPath(SPEEDO_START_DEG, Math.max(SPEEDO_START_DEG + 1.5, nitroArcEnd), SPEEDO_RADIUS - 18)}
+            fill="none"
+            stroke={nitroActive ? '#38bdf8' : '#0284c7'}
+            strokeWidth={nitroActive ? '4.2' : '3.2'}
+            strokeLinecap="round"
+          />
+        )}
+        <polygon points={needlePoints} fill={rpmNorm > 0.88 ? '#ef4444' : '#f87171'} opacity="0.96" />
         <text
           x={SPEEDO_CX}
           y="29"
@@ -299,6 +360,44 @@ const InvertedArcSpeedometer: React.FC<{ speedKmh: number }> = ({ speedKmh }) =>
         >
           {speedKmh}
         </text>
+        {/* Gear Indicator */}
+        <rect
+          x={SPEEDO_CX - 13}
+          y="50"
+          width="26"
+          height="18"
+          rx="4"
+          fill={rpmNorm > 0.9 ? 'rgba(239, 68, 68, 0.85)' : 'rgba(255, 107, 26, 0.25)'}
+          stroke={rpmNorm > 0.9 ? '#fca5a5' : '#ff8a2b'}
+          strokeWidth="1.2"
+        />
+        <text
+          x={SPEEDO_CX}
+          y="62.5"
+          fill="#ffffff"
+          fontSize="11.5"
+          fontWeight="800"
+          textAnchor="middle"
+          className="font-display"
+          data-testid="hud-gear"
+        >
+          {gearLabel}
+        </text>
+        {surfaceInfo && (
+          <text
+            x={SPEEDO_CX}
+            y="81"
+            fill={surfaceInfo.color}
+            fontSize="8.5"
+            fontWeight="700"
+            letterSpacing="1.2"
+            textAnchor="middle"
+            className="font-display"
+            data-testid="hud-surface"
+          >
+            {surfaceInfo.label}
+          </text>
+        )}
       </svg>
     </div>
   );
@@ -321,6 +420,10 @@ export const RaceHud: React.FC<RaceHudProps> = ({
   onToggleSettings,
   onToggleMute,
   onPause,
+  onCycleCamera,
+  onManualRecovery,
+  onToggleDrift,
+  onTriggerNitro,
   onMobileDash,
   onVirtualControl,
   onWarpZone,
@@ -330,6 +433,13 @@ export const RaceHud: React.FC<RaceHudProps> = ({
   const [selectedElement, setSelectedElement] = useState<HudElementId | 'all'>('stats');
   const [warpMenuOpen, setWarpMenuOpen] = useState(false);
   const [weatherMenuOpen, setWeatherMenuOpen] = useState(false);
+  const [pressedControls, setPressedControls] = useState<Record<VirtualControlKey, boolean>>({
+    throttle: false,
+    brake: false,
+    steerLeft: false,
+    steerRight: false,
+    nitro: false,
+  });
   const dragRef = useRef<{
     id: HudElementId;
     startX: number;
@@ -338,6 +448,8 @@ export const RaceHud: React.FC<RaceHudProps> = ({
     origOffsetY: number;
   } | null>(null);
   const activePointersRef = useRef<Map<number, VirtualControlKey>>(new Map());
+  const onVirtualControlRef = useRef(onVirtualControl);
+  onVirtualControlRef.current = onVirtualControl;
   const lastPointerTapAtRef = useRef<Record<string, number>>({});
 
   const hudEditingActive = settingsOpen && settingsTab === 'hud';
@@ -351,7 +463,23 @@ export const RaceHud: React.FC<RaceHudProps> = ({
         break;
       }
     }
-    onVirtualControl(control, stillHeld);
+    onVirtualControlRef.current(control, stillHeld);
+    setPressedControls((prev) => (prev[control] === stillHeld ? prev : { ...prev, [control]: stillHeld }));
+  };
+
+  const releaseAllHoldControls = () => {
+    activePointersRef.current.clear();
+    const all: VirtualControlKey[] = ['throttle', 'brake', 'steerLeft', 'steerRight', 'nitro'];
+    for (const key of all) {
+      onVirtualControlRef.current(key, false);
+    }
+    setPressedControls({
+      throttle: false,
+      brake: false,
+      steerLeft: false,
+      steerRight: false,
+      nitro: false,
+    });
   };
 
   // Default to the Graphics section each time Settings opens, and release held controls
@@ -360,15 +488,12 @@ export const RaceHud: React.FC<RaceHudProps> = ({
       setSettingsTab('graphics');
       setWarpMenuOpen(false);
       setWeatherMenuOpen(false);
-      activePointersRef.current.clear();
-      onVirtualControl('throttle', false);
-      onVirtualControl('brake', false);
-      onVirtualControl('steerLeft', false);
-      onVirtualControl('steerRight', false);
+      releaseAllHoldControls();
     }
-  }, [settingsOpen, onVirtualControl]);
+  }, [settingsOpen]);
 
-  // Ensure any active touch pointer released anywhere on screen cleanly releases only its own control
+  // Ensure any active touch pointer released anywhere on screen cleanly releases ONLY its own control
+  // (never drops other simultaneous multi-touch fingers!)
   useEffect(() => {
     const releasePointer = (pointerId: number) => {
       const control = activePointersRef.current.get(pointerId);
@@ -383,11 +508,7 @@ export const RaceHud: React.FC<RaceHudProps> = ({
 
     const handleWindowBlur = () => {
       if (activePointersRef.current.size === 0) return;
-      activePointersRef.current.clear();
-      onVirtualControl('throttle', false);
-      onVirtualControl('brake', false);
-      onVirtualControl('steerLeft', false);
-      onVirtualControl('steerRight', false);
+      releaseAllHoldControls();
     };
 
     window.addEventListener('pointerup', handleWindowPointerEnd, true);
@@ -398,7 +519,7 @@ export const RaceHud: React.FC<RaceHudProps> = ({
       window.removeEventListener('pointercancel', handleWindowPointerEnd, true);
       window.removeEventListener('blur', handleWindowBlur);
     };
-  }, [onVirtualControl]);
+  }, []);
 
   useEffect(() => {
     if (!hudEditingActive) {
@@ -529,17 +650,20 @@ export const RaceHud: React.FC<RaceHudProps> = ({
     selectedElement === 'all' ? 'All HUD' : HUD_ELEMENT_LABELS[selectedElement];
 
   const bindHoldControl = (control: VirtualControlKey) => ({
+    onContextMenu: (e: React.MouseEvent<HTMLButtonElement>) => {
+      e.preventDefault();
+    },
+    onDragStart: (e: React.DragEvent<HTMLButtonElement>) => {
+      e.preventDefault();
+    },
     onPointerDown: (e: React.PointerEvent<HTMLButtonElement>) => {
       if (settingsOpen) return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
       e.preventDefault();
       e.stopPropagation();
       activePointersRef.current.set(e.pointerId, control);
-      onVirtualControl(control, true);
-      try {
-        e.currentTarget.setPointerCapture(e.pointerId);
-      } catch {
-        // Ignore if pointer capture is unavailable
-      }
+      onVirtualControlRef.current(control, true);
+      setPressedControls((prev) => (prev[control] ? prev : { ...prev, [control]: true }));
     },
     onPointerUp: (e: React.PointerEvent<HTMLButtonElement>) => {
       e.currentTarget.blur();
@@ -548,7 +672,7 @@ export const RaceHud: React.FC<RaceHudProps> = ({
         activePointersRef.current.delete(e.pointerId);
         syncControlState(releasedControl);
       } else {
-        onVirtualControl(control, false);
+        syncControlState(control);
       }
     },
     onPointerCancel: (e: React.PointerEvent<HTMLButtonElement>) => {
@@ -557,21 +681,18 @@ export const RaceHud: React.FC<RaceHudProps> = ({
         activePointersRef.current.delete(e.pointerId);
         syncControlState(releasedControl);
       } else {
-        onVirtualControl(control, false);
-      }
-    },
-    onLostPointerCapture: (e: React.PointerEvent<HTMLButtonElement>) => {
-      const releasedControl = activePointersRef.current.get(e.pointerId);
-      if (releasedControl) {
-        activePointersRef.current.delete(e.pointerId);
-        syncControlState(releasedControl);
+        syncControlState(control);
       }
     },
   });
 
   const bindInstantAction = (actionKey: string, action: () => void) => ({
+    onContextMenu: (e: React.MouseEvent<HTMLButtonElement>) => {
+      e.preventDefault();
+    },
     onPointerDown: (e: React.PointerEvent<HTMLButtonElement>) => {
       if (settingsOpen) return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
       e.preventDefault();
       e.stopPropagation();
       e.currentTarget.blur();
@@ -590,6 +711,8 @@ export const RaceHud: React.FC<RaceHudProps> = ({
   return (
     <div
       data-testid="race-hud"
+      onContextMenu={(e) => e.preventDefault()}
+      style={{ WebkitTouchCallout: 'none', WebkitUserSelect: 'none' }}
       className="fixed inset-0 z-10 pointer-events-none select-none overflow-hidden touch-none"
     >
       {/* 1. Top-Left Telemetry Bar */}
@@ -687,7 +810,72 @@ export const RaceHud: React.FC<RaceHudProps> = ({
         style={widgetStyle('speedo', 'top center', '-50%')}
         className={`fixed top-[max(0px,var(--safe-top))] [@media(max-width:520px)]:top-[max(3.3rem,calc(var(--safe-top)+2.9rem))] left-1/2 ${widgetLayerZ} ${editFrameClass('speedo', 'rounded-b-full')}`}
       >
-        <InvertedArcSpeedometer speedKmh={hud.speedKmh} />
+        <InvertedArcSpeedometer
+          speedKmh={hud.speedKmh}
+          gear={hud.gear}
+          rpm={hud.rpm}
+          redlineRpm={hud.redlineRpm}
+          nitro={hud.nitro}
+          nitroActive={hud.nitroActive}
+          surface={hud.surface}
+        />
+      </div>
+
+      {/* 2b. Top-Left Driving Camera Switch Button (C) */}
+      <div
+        data-testid="hud-widget-cameraBtn"
+        onPointerDown={(e) => startDragWidget('cameraBtn', e)}
+        style={widgetStyle('cameraBtn', 'top left')}
+        className={`fixed top-[calc(max(0.6rem,var(--safe-top)+0.2rem)+44px)] left-[max(0.6rem,calc(var(--safe-left)+0.4rem))] min-[480px]:top-[58px] min-[480px]:left-[max(1rem,calc(var(--safe-left)+0.75rem))] sm:top-[64px] ${widgetLayerZ} ${
+          settingsOpen ? editFrameClass('cameraBtn', 'rounded-md') : 'pointer-events-auto'
+        }`}
+      >
+        <button
+          type="button"
+          tabIndex={-1}
+          data-testid="btn-camera-switch"
+          {...bindInstantAction('cameraSwitch', onCycleCamera)}
+          aria-label={`Switch driving camera (C) — ${CAMERA_SHORT_LABELS[hud.cameraMode]}`}
+          className={`flex items-center gap-1.5 h-8 px-2.5 rounded-md glass-btn-hud text-white/95 hover:text-[#ffb238] touch-none transition-all active:scale-95 ${
+            settingsOpen ? 'pointer-events-none' : 'cursor-pointer'
+          }`}
+        >
+          <Camera className="w-3.5 h-3.5 text-[#ff8a2b] shrink-0" />
+          <span
+            data-testid="hud-camera-label"
+            className="font-display text-[10px] font-bold tracking-wider uppercase"
+          >
+            {CAMERA_SHORT_LABELS[hud.cameraMode]}
+          </span>
+        </button>
+      </div>
+
+      {/* 2c. Top-Left Manual Track Recovery Button (R) */}
+      <div
+        data-testid="hud-widget-recoverBtn"
+        onPointerDown={(e) => startDragWidget('recoverBtn', e)}
+        style={widgetStyle('recoverBtn', 'top left')}
+        className={`fixed top-[calc(max(0.6rem,var(--safe-top)+0.2rem)+82px)] left-[max(0.6rem,calc(var(--safe-left)+0.4rem))] min-[480px]:top-[58px] min-[480px]:left-[calc(max(1rem,var(--safe-left)+0.75rem)+88px)] sm:top-[64px] sm:left-[calc(max(1rem,var(--safe-left)+0.75rem)+92px)] ${widgetLayerZ} ${
+          settingsOpen ? editFrameClass('recoverBtn', 'rounded-md') : 'pointer-events-auto'
+        }`}
+      >
+        <button
+          type="button"
+          tabIndex={-1}
+          data-testid="btn-manual-recovery"
+          {...bindInstantAction('manualRecovery', onManualRecovery)}
+          aria-label="Recover vehicle to track (R)"
+          className={`flex items-center gap-1 h-8 px-2.5 rounded-md glass-btn-hud touch-none transition-all active:scale-95 ${
+            hud.recoveryCooldown > 0.1
+              ? 'opacity-55 text-slate-300'
+              : 'text-white/95 hover:text-[#38bdf8]'
+          } ${settingsOpen ? 'pointer-events-none' : 'cursor-pointer'}`}
+        >
+          <RotateCcw className="w-3.5 h-3.5 text-[#38bdf8] shrink-0" />
+          <span className="font-display text-[10px] font-bold tracking-wider uppercase tabular-nums">
+            {hud.recoveryCooldown > 0.1 ? `${Math.ceil(hud.recoveryCooldown)}S` : 'RESET'}
+          </span>
+        </button>
       </div>
 
       {/* 3. Top-Right HUD Gear Settings Button (Independent — stacks under minimap on narrow <480px phones) */}
@@ -1030,18 +1218,21 @@ export const RaceHud: React.FC<RaceHudProps> = ({
         data-testid="hud-widget-throttleBtn"
         onPointerDown={(e) => startDragWidget('throttleBtn', e)}
         style={widgetStyle('throttleBtn', 'bottom left')}
-        className={`fixed bottom-[calc(max(0.75rem,var(--safe-bottom)+0.35rem)+50px)] left-[max(0.75rem,calc(var(--safe-left)+0.45rem))] sm:bottom-[84px] sm:left-[max(1.5rem,calc(var(--safe-left)+0.75rem))] ${widgetLayerZ} ${
+        className={`fixed bottom-[calc(max(0.75rem,var(--safe-bottom)+0.35rem)+54px)] left-[max(0.75rem,calc(var(--safe-left)+0.45rem))] sm:bottom-[86px] sm:left-[max(1.5rem,calc(var(--safe-left)+0.75rem))] ${widgetLayerZ} ${
           settingsOpen ? editFrameClass('throttleBtn', 'rounded-xl') : 'pointer-events-auto'
         }`}
       >
         <button
           type="button"
           tabIndex={-1}
+          data-testid="btn-throttle"
           aria-label="Accelerate"
           {...bindHoldControl('throttle')}
-          className={`w-14 h-10 min-[420px]:w-16 min-[420px]:h-11 sm:w-[70px] sm:h-11 rounded-xl glass-btn-hud active:scale-95 flex items-center justify-center touch-none transition-all ${
-            settingsOpen ? 'pointer-events-none' : 'cursor-pointer'
-          }`}
+          className={`w-[60px] h-[44px] min-[420px]:w-[68px] min-[420px]:h-[46px] sm:w-[74px] sm:h-[46px] rounded-xl glass-btn-hud flex items-center justify-center touch-none transition-all ${
+            pressedControls.throttle
+              ? 'scale-95 border-[#ff8a2b] bg-[#ff6b1a]/25 shadow-[0_0_16px_rgba(255,107,26,0.55)]'
+              : 'active:scale-95'
+          } ${settingsOpen ? 'pointer-events-none' : 'cursor-pointer'}`}
         >
           <TripleChevron direction="up" />
         </button>
@@ -1059,13 +1250,117 @@ export const RaceHud: React.FC<RaceHudProps> = ({
         <button
           type="button"
           tabIndex={-1}
+          data-testid="btn-brake"
           aria-label="Brake or Reverse"
           {...bindHoldControl('brake')}
-          className={`w-14 h-10 min-[420px]:w-16 min-[420px]:h-11 sm:w-[70px] sm:h-11 rounded-xl glass-btn-hud active:scale-95 flex items-center justify-center touch-none transition-all ${
-            settingsOpen ? 'pointer-events-none' : 'cursor-pointer'
-          }`}
+          className={`w-[60px] h-[44px] min-[420px]:w-[68px] min-[420px]:h-[46px] sm:w-[74px] sm:h-[46px] rounded-xl glass-btn-hud flex items-center justify-center touch-none transition-all ${
+            pressedControls.brake
+              ? 'scale-95 border-[#ef4444] bg-[#ef4444]/25 shadow-[0_0_16px_rgba(239,68,68,0.5)]'
+              : 'active:scale-95'
+          } ${settingsOpen ? 'pointer-events-none' : 'cursor-pointer'}`}
         >
           <TripleChevron direction="down" />
+        </button>
+      </div>
+
+      {/* 8b. Bottom-Left Timed Auto-Charging Nitro Button (Shift / N) */}
+      <div
+        data-testid="hud-widget-nitroBtn"
+        onPointerDown={(e) => startDragWidget('nitroBtn', e)}
+        style={widgetStyle('nitroBtn', 'bottom left')}
+        className={`fixed bottom-[calc(max(0.75rem,var(--safe-bottom)+0.35rem)+54px)] left-[calc(max(0.75rem,var(--safe-left)+0.45rem)+68px)] min-[420px]:left-[calc(max(0.75rem,var(--safe-left)+0.45rem)+78px)] sm:bottom-[86px] sm:left-[calc(max(1.5rem,var(--safe-left)+0.75rem)+86px)] ${widgetLayerZ} ${
+          settingsOpen ? editFrameClass('nitroBtn', 'rounded-xl') : 'pointer-events-auto'
+        }`}
+      >
+        {(() => {
+          const nitroReady = !hud.nitroActive && hud.nitroCooldown <= 0.05 && hud.nitro >= 0.99;
+          const nitroPct = Math.round(Math.max(0, Math.min(1, hud.nitro)) * 100);
+          const nitroLabel = hud.nitroActive
+            ? `${Math.max(0.1, hud.nitroTimer).toFixed(1)}S`
+            : nitroReady
+              ? 'N2O'
+              : `${Math.max(1, Math.ceil(hud.nitroCooldown))}S`;
+          return (
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="btn-nitro"
+              aria-label={
+                hud.nitroActive
+                  ? 'Nitro Boost Active'
+                  : nitroReady
+                    ? 'Activate Nitro Boost (Shift)'
+                    : `Nitro Recharging (${Math.ceil(hud.nitroCooldown)}s)`
+              }
+              {...bindInstantAction('nitroTrigger', onTriggerNitro)}
+              className={`relative overflow-hidden w-[54px] h-[44px] min-[420px]:w-[60px] min-[420px]:h-[46px] sm:w-[68px] sm:h-[46px] rounded-xl glass-btn-hud flex flex-col items-center justify-center gap-0.5 touch-none transition-all ${
+                hud.nitroActive
+                  ? 'scale-95 border-[#38bdf8] bg-[#0ea5e9]/35 shadow-[0_0_18px_rgba(56,189,248,0.75)] text-[#e0f2fe]'
+                  : nitroReady
+                    ? 'border-[#38bdf8]/80 bg-[#0ea5e9]/15 shadow-[0_0_12px_rgba(56,189,248,0.4)] text-[#bae6fd] active:scale-95'
+                    : 'opacity-70 text-slate-300'
+              } ${settingsOpen ? 'pointer-events-none' : 'cursor-pointer'}`}
+            >
+              <Flame
+                className={`w-3.5 h-3.5 ${
+                  hud.nitroActive
+                    ? 'text-[#38bdf8]'
+                    : nitroReady
+                      ? 'text-[#7dd3fc]'
+                      : 'text-slate-400'
+                }`}
+              />
+              <span className="font-display text-[8.5px] font-extrabold tracking-wider leading-none tabular-nums">
+                {nitroLabel}
+              </span>
+              <span
+                className={`absolute bottom-0 left-0 h-1 transition-all duration-75 ${
+                  hud.nitroActive
+                    ? 'bg-[#7dd3fc]'
+                    : nitroReady
+                      ? 'bg-[#38bdf8]'
+                      : 'bg-[#0284c7]/80'
+                }`}
+                style={{ width: `${nitroPct}%` }}
+              />
+            </button>
+          );
+        })()}
+      </div>
+
+      {/* 8c. Bottom-Left Drift Mode ON / OFF Toggle Button (Space) */}
+      <div
+        data-testid="hud-widget-handbrakeBtn"
+        onPointerDown={(e) => startDragWidget('handbrakeBtn', e)}
+        style={widgetStyle('handbrakeBtn', 'bottom left')}
+        className={`fixed bottom-[max(0.75rem,calc(var(--safe-bottom)+0.35rem))] left-[calc(max(0.75rem,var(--safe-left)+0.45rem)+68px)] min-[420px]:left-[calc(max(0.75rem,var(--safe-left)+0.45rem)+78px)] sm:bottom-6 sm:left-[calc(max(1.5rem,var(--safe-left)+0.75rem)+86px)] ${widgetLayerZ} ${
+          settingsOpen ? editFrameClass('handbrakeBtn', 'rounded-xl') : 'pointer-events-auto'
+        }`}
+      >
+        <button
+          type="button"
+          tabIndex={-1}
+          data-testid="btn-drift-toggle"
+          aria-pressed={hud.driftMode}
+          aria-label={`Drift Mode ${hud.driftMode ? 'ON' : 'OFF'} (Space)`}
+          {...bindInstantAction('driftToggle', onToggleDrift)}
+          className={`w-[54px] h-[44px] min-[420px]:w-[60px] min-[420px]:h-[46px] sm:w-[68px] sm:h-[46px] rounded-xl glass-btn-hud active:scale-95 flex flex-col items-center justify-center gap-0.5 touch-none transition-all ${
+            hud.driftMode
+              ? 'border-[#ff8a2b] bg-[#ff6b1a]/30 shadow-[0_0_16px_rgba(255,107,26,0.58)] text-[#ffe0b2]'
+              : 'text-slate-300 hover:text-white'
+          } ${settingsOpen ? 'pointer-events-none' : 'cursor-pointer'}`}
+        >
+          <div className="flex items-center gap-1">
+            <Disc2 className={`w-3.5 h-3.5 ${hud.driftMode ? 'text-[#ff922e] animate-spin' : 'text-slate-400'}`} />
+            <span
+              className={`w-1.5 h-1.5 rounded-full ${
+                hud.driftMode ? 'bg-[#ff8a2b] shadow-[0_0_6px_#ff8a2b]' : 'bg-slate-500'
+              }`}
+            />
+          </div>
+          <span className="font-display text-[8px] font-extrabold tracking-wider leading-none uppercase">
+            {hud.driftMode ? 'DRIFT ON' : 'DRIFT OFF'}
+          </span>
         </button>
       </div>
 
@@ -1074,7 +1369,7 @@ export const RaceHud: React.FC<RaceHudProps> = ({
         data-testid="hud-widget-ramLeftBtn"
         onPointerDown={(e) => startDragWidget('ramLeftBtn', e)}
         style={widgetStyle('ramLeftBtn', 'bottom right')}
-        className={`fixed bottom-[calc(max(0.75rem,var(--safe-bottom)+0.35rem)+50px)] right-[calc(max(0.75rem,var(--safe-right)+0.45rem)+80px)] min-[420px]:right-[calc(max(0.75rem,var(--safe-right)+0.45rem)+92px)] sm:bottom-[82px] sm:right-[calc(max(1.5rem,var(--safe-right)+0.75rem)+102px)] ${widgetLayerZ} ${
+        className={`fixed bottom-[calc(max(0.75rem,var(--safe-bottom)+0.35rem)+54px)] right-[calc(max(0.75rem,var(--safe-right)+0.45rem)+86px)] min-[420px]:right-[calc(max(0.75rem,var(--safe-right)+0.45rem)+98px)] sm:bottom-[86px] sm:right-[calc(max(1.5rem,var(--safe-right)+0.75rem)+108px)] ${widgetLayerZ} ${
           settingsOpen ? editFrameClass('ramLeftBtn', 'rounded-full') : 'pointer-events-auto'
         }`}
       >
@@ -1097,7 +1392,7 @@ export const RaceHud: React.FC<RaceHudProps> = ({
         data-testid="hud-widget-ramRightBtn"
         onPointerDown={(e) => startDragWidget('ramRightBtn', e)}
         style={widgetStyle('ramRightBtn', 'bottom right')}
-        className={`fixed bottom-[calc(max(0.75rem,var(--safe-bottom)+0.35rem)+50px)] right-[calc(max(0.75rem,var(--safe-right)+0.45rem)+10px)] min-[420px]:right-[calc(max(0.75rem,var(--safe-right)+0.45rem)+14px)] sm:bottom-[82px] sm:right-[calc(max(1.5rem,var(--safe-right)+0.75rem)+16px)] ${widgetLayerZ} ${
+        className={`fixed bottom-[calc(max(0.75rem,var(--safe-bottom)+0.35rem)+54px)] right-[calc(max(0.75rem,var(--safe-right)+0.45rem)+12px)] min-[420px]:right-[calc(max(0.75rem,var(--safe-right)+0.45rem)+16px)] sm:bottom-[86px] sm:right-[calc(max(1.5rem,var(--safe-right)+0.75rem)+18px)] ${widgetLayerZ} ${
           settingsOpen ? editFrameClass('ramRightBtn', 'rounded-full') : 'pointer-events-auto'
         }`}
       >
@@ -1120,18 +1415,21 @@ export const RaceHud: React.FC<RaceHudProps> = ({
         data-testid="hud-widget-steerLeftBtn"
         onPointerDown={(e) => startDragWidget('steerLeftBtn', e)}
         style={widgetStyle('steerLeftBtn', 'bottom right')}
-        className={`fixed bottom-[max(0.75rem,calc(var(--safe-bottom)+0.35rem))] right-[calc(max(0.75rem,var(--safe-right)+0.45rem)+66px)] min-[420px]:right-[calc(max(0.75rem,var(--safe-right)+0.45rem)+76px)] sm:bottom-6 sm:right-[calc(max(1.5rem,var(--safe-right)+0.75rem)+84px)] ${widgetLayerZ} ${
+        className={`fixed bottom-[max(0.75rem,calc(var(--safe-bottom)+0.35rem))] right-[calc(max(0.75rem,var(--safe-right)+0.45rem)+70px)] min-[420px]:right-[calc(max(0.75rem,var(--safe-right)+0.45rem)+80px)] sm:bottom-6 sm:right-[calc(max(1.5rem,var(--safe-right)+0.75rem)+88px)] ${widgetLayerZ} ${
           settingsOpen ? editFrameClass('steerLeftBtn', 'rounded-xl') : 'pointer-events-auto'
         }`}
       >
         <button
           type="button"
           tabIndex={-1}
+          data-testid="btn-steer-left"
           aria-label="Steer Left"
           {...bindHoldControl('steerLeft')}
-          className={`w-14 h-10 min-[420px]:w-16 min-[420px]:h-11 sm:w-[70px] sm:h-11 rounded-xl glass-btn-hud active:scale-95 flex items-center justify-center touch-none transition-all ${
-            settingsOpen ? 'pointer-events-none' : 'cursor-pointer'
-          }`}
+          className={`w-[60px] h-[44px] min-[420px]:w-[68px] min-[420px]:h-[46px] sm:w-[74px] sm:h-[46px] rounded-xl glass-btn-hud flex items-center justify-center touch-none transition-all ${
+            pressedControls.steerLeft
+              ? 'scale-95 border-[#ff8a2b] bg-[#ff6b1a]/25 shadow-[0_0_16px_rgba(255,107,26,0.55)]'
+              : 'active:scale-95'
+          } ${settingsOpen ? 'pointer-events-none' : 'cursor-pointer'}`}
         >
           <TripleChevron direction="left" />
         </button>
@@ -1149,11 +1447,14 @@ export const RaceHud: React.FC<RaceHudProps> = ({
         <button
           type="button"
           tabIndex={-1}
+          data-testid="btn-steer-right"
           aria-label="Steer Right"
           {...bindHoldControl('steerRight')}
-          className={`w-14 h-10 min-[420px]:w-16 min-[420px]:h-11 sm:w-[70px] sm:h-11 rounded-xl glass-btn-hud active:scale-95 flex items-center justify-center touch-none transition-all ${
-            settingsOpen ? 'pointer-events-none' : 'cursor-pointer'
-          }`}
+          className={`w-[60px] h-[44px] min-[420px]:w-[68px] min-[420px]:h-[46px] sm:w-[74px] sm:h-[46px] rounded-xl glass-btn-hud flex items-center justify-center touch-none transition-all ${
+            pressedControls.steerRight
+              ? 'scale-95 border-[#ff8a2b] bg-[#ff6b1a]/25 shadow-[0_0_16px_rgba(255,107,26,0.55)]'
+              : 'active:scale-95'
+          } ${settingsOpen ? 'pointer-events-none' : 'cursor-pointer'}`}
         >
           <TripleChevron direction="right" />
         </button>

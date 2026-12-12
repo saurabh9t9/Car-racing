@@ -362,9 +362,13 @@ test('hudSettings supports individual per-element positioning, scale, opacity cl
   } = await import('./hudSettings');
 
   const defaults = createDefaultHudSettings();
-  assert.equal(HUD_ELEMENT_IDS.length, 12);
+  assert.equal(HUD_ELEMENT_IDS.length, 16);
   assert.equal(defaults.stats.scale, 1);
   assert.equal(defaults.throttleBtn.opacity, 1);
+  assert.equal(defaults.cameraBtn.scale, 1);
+  assert.equal(defaults.recoverBtn.scale, 1);
+  assert.equal(defaults.nitroBtn.scale, 1);
+  assert.equal(defaults.handbrakeBtn.scale, 1);
 
   // Moving one individual button does not move its neighbors
   const movedThrottle = updateHudElement(defaults, 'throttleBtn', { offsetX: 18, offsetY: -12 });

@@ -1,43 +1,58 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ComponentType } from 'react';
 import { LoadingScreen } from './components/LoadingScreen';
 import { NotFoundPage } from './components/NotFoundPage';
-import type { VirtualControlKey } from './components/RaceHud';
+import { RaceHud, type VirtualControlKey } from './components/RaceHud';
 import type { TitleSettingsSectionId } from './components/SettingsModal';
 import { TitleOverlay } from './components/TitleOverlay';
 import { useAuth } from './context/AuthContext';
+import { apiFetch } from './lib/authApi';
 import { isNotFoundAppPath } from './shared/routes';
 
-const LoginView = lazy(() =>
+function lazyWithRetry<T extends ComponentType<any>>(
+  factory: () => Promise<{ default: T }>,
+) {
+  return lazy(async () => {
+    try {
+      return await factory();
+    } catch (firstErr) {
+      await new Promise((resolve) => window.setTimeout(resolve, 250));
+      try {
+        return await factory();
+      } catch {
+        throw firstErr;
+      }
+    }
+  });
+}
+
+const LoginView = lazyWithRetry(() =>
   import('./components/auth/LoginView').then((m) => ({ default: m.LoginView })),
 );
-const PasswordResetView = lazy(() =>
+const PasswordResetView = lazyWithRetry(() =>
   import('./components/auth/PasswordResetView').then((m) => ({ default: m.PasswordResetView })),
 );
-const RegisterView = lazy(() =>
+const RegisterView = lazyWithRetry(() =>
   import('./components/auth/RegisterView').then((m) => ({ default: m.RegisterView })),
 );
-const GarageModal = lazy(() =>
+const GarageModal = lazyWithRetry(() =>
   import('./components/GarageModal').then((m) => ({ default: m.GarageModal })),
 );
-const LobbyModal = lazy(() =>
+const LobbyModal = lazyWithRetry(() =>
   import('./components/LobbyModal').then((m) => ({ default: m.LobbyModal })),
 );
-const MapSelectModal = lazy(() =>
+const MapSelectModal = lazyWithRetry(() =>
   import('./components/MapSelectModal').then((m) => ({ default: m.MapSelectModal })),
 );
-const PauseModal = lazy(() =>
+const PauseModal = lazyWithRetry(() =>
   import('./components/PauseResultsModal').then((m) => ({ default: m.PauseModal })),
 );
-const ResultsModal = lazy(() =>
+const ResultsModal = lazyWithRetry(() =>
   import('./components/PauseResultsModal').then((m) => ({ default: m.ResultsModal })),
 );
-const RaceHud = lazy(() =>
-  import('./components/RaceHud').then((m) => ({ default: m.RaceHud })),
-);
-const TitleSettingsModal = lazy(() =>
+const TitleSettingsModal = lazyWithRetry(() =>
   import('./components/SettingsModal').then((m) => ({ default: m.TitleSettingsModal })),
 );
-const TrackBuilderStudio = lazy(() =>
+const TrackBuilderStudio = lazyWithRetry(() =>
   import('./trackBuilder/TrackBuilderStudio').then((m) => ({ default: m.TrackBuilderStudio })),
 );
 import { soundEngine } from './game/audio';
@@ -115,6 +130,18 @@ const INITIAL_HUD: HudTelemetry = {
   racersMinimap: [],
   standings: [],
   recentRamBanner: null,
+  gear: 1,
+  rpm: 1200,
+  redlineRpm: 8000,
+  nitro: 1,
+  nitroActive: false,
+  nitroTimer: 0,
+  nitroCooldown: 0,
+  surface: 'asphalt',
+  driftFactor: 0,
+  driftMode: false,
+  cameraMode: 'chase',
+  recoveryCooldown: 0,
 };
 
 export default function App() {
@@ -294,7 +321,7 @@ export default function App() {
           ? window.setTimeout(() => controller.abort(), 8000)
           : null;
       try {
-        const res = await fetch('/api/tracks', {
+        const res = await apiFetch('/api/tracks', {
           ...(controller ? { signal: controller.signal } : {}),
         });
         if (!res.ok) return;
@@ -646,6 +673,9 @@ export default function App() {
         setWebglContextLost(lost);
       },
     );
+    engine.setRecoveryHandler(() => {
+      sendWs({ type: 'race:recover' });
+    });
     engineRef.current = engine;
 
     let cancelled = false;
@@ -1018,10 +1048,14 @@ export default function App() {
               if (room) sendWs({ type: 'room:update_car', name, car });
             }}
             onChangeCar={handleChangeCar}
+            onCameraFocus={(focus) => {
+              engineRef.current?.setGarageCameraFocus(focus);
+            }}
             onStatsBoundsChange={(rightPx) => {
               engineRef.current?.setGarageStatsRightPx(rightPx);
             }}
             onClose={() => {
+              engineRef.current?.setGarageCameraFocus('overview');
               engineRef.current?.stopGarageThumbnailGeneration();
               setScreen('title');
               engineRef.current?.enterTitleMode(car);
@@ -1144,6 +1178,18 @@ export default function App() {
               setHudSettingsOpen(false);
               setScreen('paused');
               engineRef.current?.setPaused(true);
+            }}
+            onCycleCamera={() => {
+              engineRef.current?.cycleCameraMode();
+            }}
+            onManualRecovery={() => {
+              engineRef.current?.triggerManualRecovery();
+            }}
+            onToggleDrift={() => {
+              engineRef.current?.toggleDriftMode();
+            }}
+            onTriggerNitro={() => {
+              engineRef.current?.triggerNitro();
             }}
             onMobileDash={(dir) => engineRef.current?.triggerMobileDash(dir)}
             onVirtualControl={handleVirtualControl}

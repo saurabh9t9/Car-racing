@@ -5,6 +5,7 @@ import {
   createGridRacers,
   DEFAULT_CAR_CONFIG,
   reconcileRacerFromServer,
+  recoverCircuitVehicle,
   resolveObstacleCollisions,
   resolvePlacedPropCollisions,
   resolveVehicleCollisions,
@@ -14,7 +15,19 @@ import {
   updateStandings,
 } from '../shared/physics';
 import { buildWorldOBBs } from '../shared/propColliders';
-import { computeChaseCameraFraming } from '../shared/chaseCamera';
+import {
+  computeDrivingCameraPose,
+  cycleDrivingCameraMode,
+  DRIVING_CAMERA_LABELS,
+  loadDrivingCameraMode,
+  saveDrivingCameraMode,
+} from '../shared/drivingCamera';
+import {
+  advanceFixedTimestep,
+  createFixedStepAccumulator,
+  FIXED_PHYSICS_DT,
+  type FixedStepAccumulator,
+} from '../shared/vehicleDynamics';
 import {
   compileTrack,
   getTrackSlopePitch,
@@ -28,17 +41,20 @@ import {
   getDesertSandstormWeight,
   getOpenWorldSlopePitch,
   OPEN_WORLD_TRACK_DEF,
+  recoverOpenWorldVehicle,
   sampleOpenWorldSurface,
   stepOpenWorldVehicle,
   warpRacerToZone,
 } from '../shared/openWorld';
 import type {
   CompiledTrack,
+  DrivingCameraMode,
   HitEvent,
   OpenWorldZoneId,
   RaceInput,
   RacerState,
   RoomSnapshot,
+  SurfaceType,
   TrackDefinition,
   TrackTheme,
   VehicleConfig,
@@ -67,12 +83,13 @@ import {
   buildCarRig,
   clearGlbFromCarRig,
   setCarHitFlash,
+  updateCarRigCustomization,
   type CarRig,
 } from './carBuilder';
+import { SurfaceParticleSystem } from './surfaceParticles';
 import {
   getCachedCarModelById,
   getCachedCustomCar,
-  initCustomModelKtx2Support,
   preloadCarModelById,
   preloadRemainingFleetInBackground,
   preloadStartupAssets,
@@ -83,7 +100,6 @@ import {
 } from './customModels';
 import {
   getGaragePaddockTexture,
-  initEnvKtx2Support,
   isEnvironmentPreloaded,
   isOpenWorldAssetsPreloaded,
   preloadEnvironmentAssets,
@@ -91,6 +107,7 @@ import {
   warmUpEnvTextures,
 } from './envAssets';
 import { buildOpenWorldScene } from './openWorldBuilder';
+import { disposeObject3D, initSharedKtx2Support } from './threeUtils';
 import { buildTrackScene, type BuiltTrackScene } from './trackBuilder';
 import { WeatherController } from './WeatherController';
 import { type PerformanceTelemetrySnapshot } from '../shared/perfTelemetry';
@@ -118,6 +135,18 @@ export interface HudTelemetry {
   activeZone?: OpenWorldZoneId;
   distanceKm?: number;
   localHeading?: number;
+  gear: number;
+  rpm: number;
+  redlineRpm: number;
+  nitro: number;
+  nitroActive: boolean;
+  nitroTimer: number;
+  nitroCooldown: number;
+  surface: SurfaceType;
+  driftFactor: number;
+  driftMode: boolean;
+  cameraMode: DrivingCameraMode;
+  recoveryCooldown: number;
 }
 
 const BOT_NAMES = ['Vortex', 'Kestrel', 'Apex-9', 'Drifter', 'Torque'];
@@ -211,28 +240,41 @@ export class RaceEngine {
   private trauma = 0;
   private recentRamBanner: string | null = null;
   private ramBannerTimer = 0;
+  private lastWallImpactAtMs = 0;
   private seenHitIds = new Set<string>();
   private brokenObstacleUntil = new Map<string, number>();
 
-  // Camera smooth state
+  // Camera smooth state + 4-mode driving camera + surface particles
+  private drivingCameraMode: DrivingCameraMode = loadDrivingCameraMode();
   private camPos = new THREE.Vector3(0, 12, -22);
   private camLook = new THREE.Vector3(0, 2, 0);
   private camFov = 65;
+  private camRoll = 0;
+  private surfaceParticles: SurfaceParticleSystem;
+  private physicsAccum: FixedStepAccumulator = createFixedStepAccumulator();
+  private prevPhysicsPoses = new Map<
+    string,
+    { x: number; y: number; z: number; heading: number; steerAngle: number }
+  >();
 
   // Input state
   private keysHeld = new Set<string>();
+  private driftModeEnabled = false;
   private virtualInput = {
     throttle: false,
     brake: false,
     steerLeft: false,
     steerRight: false,
+    nitro: false,
   };
   private bufferedDash: -1 | 0 | 1 = 0;
   private dashBufferTimer = 0;
+  private nitroBufferTimer = 0;
 
   // Callbacks
   private onHudUpdate: (hud: HudTelemetry) => void;
   private onSendOnlineInput?: (input: RaceInput, sequence: number) => void;
+  private onTriggerOnlineRecovery?: () => void;
   private onModelLoadingChange?: (loading: boolean) => void;
   private onContextLostChange?: (lost: boolean) => void;
   private lastHudEmitAt = 0;
@@ -307,15 +349,14 @@ export class RaceEngine {
     this.renderer.domElement.style.height = '100%';
     this.renderer.domElement.style.touchAction = 'none';
     container.appendChild(this.renderer.domElement);
-    initCustomModelKtx2Support(this.renderer);
-    initEnvKtx2Support(this.renderer);
+    initSharedKtx2Support(this.renderer);
 
     this.scene = new THREE.Scene();
     this.performanceMonitor = new PerformanceMonitor(onPerformanceUpdate);
     this.camera = new THREE.PerspectiveCamera(
       65,
       (container.clientWidth || 1280) / (container.clientHeight || 720),
-      0.2,
+      0.12,
       1500,
     );
 
@@ -368,6 +409,10 @@ export class RaceEngine {
       container.clientWidth || 1280,
       container.clientHeight || 720,
     );
+
+    // Surface dust / spray / drift smoke pooled instanced emitter
+    this.surfaceParticles = new SurfaceParticleSystem();
+    this.scene.add(this.surfaceParticles.mesh);
 
     // Garage pedestal
     this.initGarageStage();
@@ -829,6 +874,11 @@ for (let y = 4; y < 320; y += step) {
   }
 
   private clearRaceCars(): void {
+    this.surfaceParticles.reset();
+    this.physicsAccum.accumulator = 0;
+    this.physicsAccum.alpha = 0;
+    this.prevPhysicsPoses.clear();
+    this.nitroBufferTimer = 0;
     for (const rig of this.carRigs.values()) {
       this.scene.remove(rig.root);
       rig.dispose();
@@ -838,10 +888,11 @@ for (let y = 4; y < 320; y += step) {
   }
 
   private attachCarModelAsync(rig: CarRig, car: VehicleConfig, isLocalPlayer: boolean): void {
+    rig.root.userData.latestCarConfig = car;
     const customCar = isLocalPlayer ? getCachedCustomCar().proto : null;
     if (customCar) {
       rig.root.userData.desiredModelKey = 'custom-glb';
-      attachGlbToCarRig(rig, customCar, 'custom-glb');
+      attachGlbToCarRig(rig, customCar, 'custom-glb', car);
       if (rig === this.garageCarRig) this.onModelLoadingChange?.(false);
       return;
     }
@@ -850,6 +901,7 @@ for (let y = 4; y < 320; y += step) {
     if (!modelId) {
       rig.root.userData.desiredModelKey = null;
       clearGlbFromCarRig(rig);
+      updateCarRigCustomization(rig, car);
       if (rig === this.garageCarRig) this.onModelLoadingChange?.(false);
       return;
     }
@@ -857,7 +909,7 @@ for (let y = 4; y < 320; y += step) {
     rig.root.userData.desiredModelKey = modelId;
     const cached = getCachedCarModelById(modelId);
     if (cached) {
-      attachGlbToCarRig(rig, cached, modelId);
+      attachGlbToCarRig(rig, cached, modelId, car);
       if (rig === this.garageCarRig) this.onModelLoadingChange?.(false);
       return;
     }
@@ -874,7 +926,8 @@ for (let y = 4; y < 320; y += step) {
       if (rig.root.userData.desiredModelKey !== modelId) return;
 
       warmUpModelTextures(proto, this.renderer);
-      attachGlbToCarRig(rig, proto, modelId);
+      const latestConfig = (rig.root.userData.latestCarConfig as VehicleConfig | undefined) ?? car;
+      attachGlbToCarRig(rig, proto, modelId, latestConfig);
     });
   }
 
@@ -927,6 +980,8 @@ for (let y = 4; y < 320; y += step) {
     const y0 = s0.y ?? 0;
     this.camPos.set(s0.x - 24, y0 + 15, s0.z - 28);
     this.camLook.set(s0.x, y0 + 1.5, s0.z);
+    this.camRoll = 0;
+    this.camera.up.set(0, 1, 0);
     this.camera.position.copy(this.camPos);
     this.camera.lookAt(this.camLook);
     this.camFov = 65;
@@ -1128,6 +1183,8 @@ for (let y = 4; y < 320; y += step) {
     this.garagePointerId = null;
     this.garageLastFrameKey = '';
     this.garageShadowPivot.rotation.y = startAngle;
+    this.camRoll = 0;
+    this.camera.up.set(0, 1, 0);
     this.updateGarageCar(car, true);
     this.applyGarageCameraFraming(true);
     this.renderer.render(this.scene, this.camera);
@@ -1320,17 +1377,35 @@ for (let y = 4; y < 320; y += step) {
     this.thumbGenTimer = window.setTimeout(step, 40);
   }
 
+  public setGarageCameraFocus(focus: 'overview' | 'wheels' | 'rear' | 'front'): void {
+    if (this.mode !== 'garage') return;
+    if (focus === 'wheels') {
+      this.garageTargetAngle = -Math.PI * 0.5;
+    } else if (focus === 'rear') {
+      this.garageTargetAngle = Math.PI * 0.82;
+    } else if (focus === 'front') {
+      this.garageTargetAngle = -Math.PI * 0.18;
+    } else {
+      const width = this.container.clientWidth || window.innerWidth || 1280;
+      const height = this.container.clientHeight || window.innerHeight || 720;
+      this.garageTargetAngle = width / Math.max(1, height) < 1.05 ? -Math.PI * 0.22 : -Math.PI * 0.5 + 0.14;
+    }
+    this.garageAngularVel = 0;
+  }
+
   public updateGarageCar(car: VehicleConfig, forceRebuild = false): void {
     const hasCustomUpload = Boolean(getCachedCustomCar().proto);
     const desiredKey = hasCustomUpload ? 'custom-glb' : (car.modelId ?? null);
 
-    // Avoid rebuilding when only stats sliders change on an active .glb model
+    // Live-apply 6-category customization immediately without rebuilding the active GLB rig
     if (
       !forceRebuild &&
       this.garageCarRig &&
       desiredKey &&
       this.garageCarRig.root.userData.desiredModelKey === desiredKey
     ) {
+      this.garageCarRig.root.userData.latestCarConfig = car;
+      updateCarRigCustomization(this.garageCarRig, car);
       return;
     }
 
@@ -1390,6 +1465,8 @@ for (let y = 4; y < 320; y += step) {
     this.seenHitIds.clear();
     this.brokenObstacleUntil.clear();
     this.keysHeld.clear();
+    this.clearVirtualControls();
+    this.driftModeEnabled = false;
     this.bufferedDash = 0;
 
     const entries = [
@@ -1450,6 +1527,8 @@ for (let y = 4; y < 320; y += step) {
     this.seenHitIds.clear();
     this.brokenObstacleUntil.clear();
     this.keysHeld.clear();
+    this.clearVirtualControls();
+    this.driftModeEnabled = false;
     this.bufferedDash = 0;
     this.lastCountdownBeep = 4;
     this.recentRamBanner = null;
@@ -1497,6 +1576,8 @@ for (let y = 4; y < 320; y += step) {
     this.seenHitIds.clear();
     this.brokenObstacleUntil.clear();
     this.keysHeld.clear();
+    this.clearVirtualControls();
+    this.driftModeEnabled = false;
     this.bufferedDash = 0;
 
     const entries = [
@@ -1558,6 +1639,8 @@ for (let y = 4; y < 320; y += step) {
     this.seenHitIds.clear();
     this.brokenObstacleUntil.clear();
     this.keysHeld.clear();
+    this.clearVirtualControls();
+    this.driftModeEnabled = false;
     this.bufferedDash = 0;
     this.lastCountdownBeep = 4;
     this.recentRamBanner = '7×7 KM OPEN WORLD · MULTIPLAYER';
@@ -1767,8 +1850,75 @@ for (let y = 4; y < 320; y += step) {
     }
   }
 
-  public setInputHandler(fn?: (input: RaceInput) => void): void {
+  public setInputHandler(fn?: (input: RaceInput, sequence: number) => void): void {
     this.onSendOnlineInput = fn;
+  }
+
+  public setRecoveryHandler(fn?: () => void): void {
+    this.onTriggerOnlineRecovery = fn;
+  }
+
+  public getCameraMode(): DrivingCameraMode {
+    return this.drivingCameraMode;
+  }
+
+  public setCameraMode(mode: DrivingCameraMode): void {
+    if (this.drivingCameraMode === mode) return;
+    this.drivingCameraMode = mode;
+    saveDrivingCameraMode(mode);
+    if (this.mode === 'race') {
+      this.recentRamBanner = `CAMERA · ${DRIVING_CAMERA_LABELS[mode].toUpperCase()}`;
+      this.ramBannerTimer = 1.25;
+      this.emitHud(Math.ceil(Math.max(0, this.countdownMs) / 1000));
+    }
+  }
+
+  public cycleCameraMode(): DrivingCameraMode {
+    const next = cycleDrivingCameraMode(this.drivingCameraMode);
+    this.setCameraMode(next);
+    return next;
+  }
+
+  public triggerManualRecovery(): boolean {
+    if (this.mode !== 'race' || this.paused || this.raceStatus !== 'racing') return false;
+    if (this.isOnline) {
+      this.onTriggerOnlineRecovery?.();
+      return true;
+    }
+    const local = this.localRacers.find((r) => r.id === this.localId);
+    if (!local) return false;
+    const recovered = this.isOpenWorld
+      ? recoverOpenWorldVehicle(local, this.localRacers)
+      : recoverCircuitVehicle(local, this.compiledTrack, this.localRacers);
+    if (recovered) {
+      this.recentRamBanner = 'VEHICLE RECOVERED TO TRACK';
+      this.ramBannerTimer = 1.5;
+      this.snapCameraBehindLocal();
+      this.emitHud(0);
+    } else if ((local.recoveryCooldown ?? 0) > 0.1) {
+      this.recentRamBanner = `RECOVERY READY IN ${Math.ceil(local.recoveryCooldown ?? 1)}S`;
+      this.ramBannerTimer = 1.0;
+      this.emitHud(0);
+    }
+    return recovered;
+  }
+
+  public toggleDriftMode(): boolean {
+    return this.setDriftMode(!this.driftModeEnabled);
+  }
+
+  public setDriftMode(enabled: boolean): boolean {
+    this.driftModeEnabled = Boolean(enabled);
+    if (this.mode === 'race') {
+      this.recentRamBanner = this.driftModeEnabled ? 'DRIFT MODE · ON' : 'DRIFT MODE · OFF';
+      this.ramBannerTimer = 1.15;
+      this.emitHud(Math.ceil(Math.max(0, this.countdownMs) / 1000));
+    }
+    return this.driftModeEnabled;
+  }
+
+  public isDriftModeEnabled(): boolean {
+    return this.driftModeEnabled;
   }
 
   public triggerMobileDash(dir: -1 | 1): void {
@@ -1776,11 +1926,19 @@ for (let y = 4; y < 320; y += step) {
     this.dashBufferTimer = 0.14;
   }
 
+  public triggerNitro(): void {
+    if (this.mode !== 'race' || this.paused) return;
+    this.nitroBufferTimer = 0.22;
+  }
+
   public setVirtualControl(
-    control: 'throttle' | 'brake' | 'steerLeft' | 'steerRight',
+    control: 'throttle' | 'brake' | 'steerLeft' | 'steerRight' | 'nitro',
     pressed: boolean,
   ): void {
     this.virtualInput[control] = pressed;
+    if (control === 'nitro' && pressed) {
+      this.nitroBufferTimer = 0.22;
+    }
   }
 
   private clearVirtualControls(): void {
@@ -1788,6 +1946,8 @@ for (let y = 4; y < 320; y += step) {
     this.virtualInput.brake = false;
     this.virtualInput.steerLeft = false;
     this.virtualInput.steerRight = false;
+    this.virtualInput.nitro = false;
+    this.nitroBufferTimer = 0;
   }
 
   private getSurfaceElevation(x: number, z: number, trackT?: number): number {
@@ -1796,37 +1956,148 @@ for (let y = 4; y < 320; y += step) {
       : sampleTrackSurfaceElevation(x, z, this.compiledTrack, trackT);
   }
 
+  private snapshotPreviousPhysicsPoses(): void {
+    for (const r of this.localRacers) {
+      const y = r.y ?? this.getSurfaceElevation(r.x, r.z, r.trackT);
+      const existing = this.prevPhysicsPoses.get(r.id);
+      if (existing) {
+        existing.x = r.x;
+        existing.y = y;
+        existing.z = r.z;
+        existing.heading = r.heading;
+        existing.steerAngle = r.steerAngle;
+      } else {
+        this.prevPhysicsPoses.set(r.id, {
+          x: r.x,
+          y,
+          z: r.z,
+          heading: r.heading,
+          steerAngle: r.steerAngle,
+        });
+      }
+    }
+  }
+
+  private getInterpolatedRacerPose(racer: RacerState): {
+    x: number;
+    y: number;
+    z: number;
+    heading: number;
+    steerAngle: number;
+  } {
+    const currY = racer.y ?? this.getSurfaceElevation(racer.x, racer.z, racer.trackT);
+    if (this.isOnline || this.mode !== 'race' || this.raceStatus !== 'racing') {
+      return {
+        x: racer.x,
+        y: currY,
+        z: racer.z,
+        heading: racer.heading,
+        steerAngle: racer.steerAngle,
+      };
+    }
+    const prev = this.prevPhysicsPoses.get(racer.id);
+    if (!prev) {
+      return {
+        x: racer.x,
+        y: currY,
+        z: racer.z,
+        heading: racer.heading,
+        steerAngle: racer.steerAngle,
+      };
+    }
+    const alpha = Math.max(0, Math.min(1, this.physicsAccum.alpha));
+    let dh = racer.heading - prev.heading;
+    while (dh > Math.PI) dh -= Math.PI * 2;
+    while (dh < -Math.PI) dh += Math.PI * 2;
+    return {
+      x: prev.x + (racer.x - prev.x) * alpha,
+      y: prev.y + (currY - prev.y) * alpha,
+      z: prev.z + (racer.z - prev.z) * alpha,
+      heading: prev.heading + dh * alpha,
+      steerAngle: prev.steerAngle + (racer.steerAngle - prev.steerAngle) * alpha,
+    };
+  }
+
   private snapCameraBehindLocal(): void {
+    this.prevPhysicsPoses.clear();
     this.syncVisualCarRigs(0.016);
     const target = this.localRacers.find((r) => r.id === this.localId) ?? this.localRacers[0];
     if (!target) return;
-    const fwdX = Math.sin(target.heading);
-    const fwdZ = Math.cos(target.heading);
     const groundY = this.getSurfaceElevation(target.x, target.z, target.trackT);
     const surfaceY = this.isOpenWorld ? Math.max(groundY, target.y ?? groundY) : groundY;
-    const framing = computeChaseCameraFraming(this.camera.aspect, 0, false);
-    const camX = target.x - fwdX * framing.chaseDist;
-    const camZ = target.z - fwdZ * framing.chaseDist;
-    const camSurfaceY = this.getSurfaceElevation(camX, camZ, target.trackT);
-    const camY = Math.max(surfaceY + framing.chaseHeight, camSurfaceY + framing.minGroundClearance);
-    const lookX = target.x + fwdX * framing.lookAheadDist;
-    const lookZ = target.z + fwdZ * framing.lookAheadDist;
-    const aheadSurfaceY = this.getSurfaceElevation(lookX, lookZ, target.trackT);
-    const lookY = surfaceY * 0.6 + aheadSurfaceY * 0.4 + framing.lookHeight;
+    const slopePitch = this.isOpenWorld
+      ? getOpenWorldSlopePitch(target.x, target.z, target.heading)
+      : getTrackSlopePitch(target.x, target.z, target.heading, this.compiledTrack, target.trackT);
+    const pose = computeDrivingCameraPose({
+      mode: this.drivingCameraMode,
+      modelId: target.car.modelId,
+      aspect: this.camera.aspect,
+      x: target.x,
+      y: surfaceY,
+      z: target.z,
+      heading: target.heading,
+      speed: target.speed,
+      boostActive: target.boostTimer > 0 || Boolean(target.nitroActive),
+      steerAngle: target.steerAngle,
+      driftFactor: target.driftFactor ?? 0,
+      weightPitch: target.weightPitch ?? 0,
+      weightRoll: target.weightRoll ?? 0,
+      suspensionHeave: target.suspensionHeave ?? 0,
+      slopePitch,
+      sampleGroundY: (gx, gz) => this.getSurfaceElevation(gx, gz, target.trackT),
+    });
 
-    this.camPos.set(camX, camY, camZ);
-    this.camLook.set(lookX, lookY, lookZ);
+    this.camPos.set(pose.posX, pose.posY, pose.posZ);
+    this.camLook.set(pose.lookX, pose.lookY, pose.lookZ);
+    this.camRoll = pose.rollRad;
     this.camera.position.copy(this.camPos);
     this.camera.lookAt(this.camLook);
-    this.camFov = framing.fov;
-    if (Math.abs(this.camera.fov - framing.fov) > 0.05) {
-      this.camera.fov = framing.fov;
+    this.camFov = pose.fov;
+    if (Math.abs(this.camera.fov - pose.fov) > 0.05) {
+      this.camera.fov = pose.fov;
       this.camera.updateProjectionMatrix();
     }
   }
 
+  private normalizeKeyCode(e: KeyboardEvent): string {
+    if (e.code) return e.code;
+    const key = e.key.toLowerCase();
+    if (key === 'w') return 'KeyW';
+    if (key === 's') return 'KeyS';
+    if (key === 'a') return 'KeyA';
+    if (key === 'd') return 'KeyD';
+    if (key === 'q') return 'KeyQ';
+    if (key === 'e') return 'KeyE';
+    if (key === 'c') return 'KeyC';
+    if (key === 'r') return 'KeyR';
+    if (key === 'n') return 'KeyN';
+    if (key === ' ') return 'Space';
+    if (key === 'arrowup') return 'ArrowUp';
+    if (key === 'arrowdown') return 'ArrowDown';
+    if (key === 'arrowleft') return 'ArrowLeft';
+    if (key === 'arrowright') return 'ArrowRight';
+    if (key === 'shift') return 'ShiftLeft';
+    return e.key;
+  }
+
   private handleKeyDown = (e: KeyboardEvent) => {
-    const code = e.code;
+    const code = this.normalizeKeyCode(e);
+    // Ignore typing inside text inputs/modals
+    const targetTag = (e.target as HTMLElement | null)?.tagName;
+    if (targetTag === 'INPUT' || targetTag === 'TEXTAREA' || targetTag === 'SELECT') return;
+
+    if (
+      this.mode === 'race' &&
+      !this.paused &&
+      (code === 'ArrowUp' ||
+        code === 'ArrowDown' ||
+        code === 'ArrowLeft' ||
+        code === 'ArrowRight' ||
+        code === 'Space')
+    ) {
+      e.preventDefault();
+    }
+
     this.keysHeld.add(code);
 
     if (this.mode === 'race' && !this.paused && !e.repeat) {
@@ -1837,16 +2108,23 @@ for (let y = 4; y < 320; y += step) {
         this.bufferedDash = 1;
         this.dashBufferTimer = 0.14;
       } else if (code === 'Space') {
-        const steerLeft = this.keysHeld.has('KeyA') || this.keysHeld.has('ArrowLeft');
-        const steerRight = this.keysHeld.has('KeyD') || this.keysHeld.has('ArrowRight');
-        this.bufferedDash = steerLeft ? -1 : steerRight ? 1 : 1;
-        this.dashBufferTimer = 0.14;
+        this.toggleDriftMode();
+      } else if (code === 'KeyC') {
+        this.cycleCameraMode();
+      } else if (code === 'KeyR') {
+        this.triggerManualRecovery();
+      } else if (code === 'ShiftLeft' || code === 'ShiftRight' || code === 'KeyN') {
+        this.triggerNitro();
       }
     }
   };
 
   private handleKeyUp = (e: KeyboardEvent) => {
-    this.keysHeld.delete(e.code);
+    const code = this.normalizeKeyCode(e);
+    this.keysHeld.delete(code);
+    if (e.code && e.code !== code) {
+      this.keysHeld.delete(e.code);
+    }
   };
 
   private handleBlur = () => {
@@ -1952,6 +2230,12 @@ for (let y = 4; y < 320; y += step) {
     const down = this.keysHeld.has('KeyS') || this.keysHeld.has('ArrowDown') || this.virtualInput.brake;
     const left = this.keysHeld.has('KeyA') || this.keysHeld.has('ArrowLeft') || this.virtualInput.steerLeft;
     const right = this.keysHeld.has('KeyD') || this.keysHeld.has('ArrowRight') || this.virtualInput.steerRight;
+    const nitro =
+      this.nitroBufferTimer > 0 ||
+      this.keysHeld.has('ShiftLeft') ||
+      this.keysHeld.has('ShiftRight') ||
+      this.keysHeld.has('KeyN') ||
+      this.virtualInput.nitro;
 
     const dash = this.dashBufferTimer > 0 ? this.bufferedDash : 0;
     if (dash !== 0) {
@@ -1964,6 +2248,8 @@ for (let y = 4; y < 320; y += step) {
       brake: down ? 1 : 0,
       steer: (right ? 1 : 0) - (left ? 1 : 0),
       dash,
+      handbrake: this.driftModeEnabled ? 1 : 0,
+      nitro: nitro ? 1 : 0,
     };
   }
 
@@ -2047,38 +2333,126 @@ for (let y = 4; y < 320; y += step) {
 
       const correction =
         this.isOnline && racer.id === this.localId ? this.onlineVisualCorrection : null;
-      const rx = racer.x + (correction?.x ?? 0);
-      const rz = racer.z + (correction?.z ?? 0);
-      const heading = racer.heading + (correction?.heading ?? 0);
+      const interp = this.getInterpolatedRacerPose(racer);
+      const rx = interp.x + (correction?.x ?? 0);
+      const rz = interp.z + (correction?.z ?? 0);
+      const heading = interp.heading + (correction?.heading ?? 0);
       const groundY = this.getSurfaceElevation(rx, rz, racer.trackT);
-      const surfaceY = this.isOpenWorld ? Math.max(groundY, racer.y ?? groundY) : groundY;
+      const surfaceY = this.isOpenWorld ? Math.max(groundY, interp.y) : groundY;
       rig.root.position.set(rx, surfaceY, rz);
       rig.root.rotation.y = heading;
 
-      // Dynamic body roll on steering/dash & longitudinal hill/jump pitch
-      const dashTilt = racer.dashTimer > 0 ? racer.dashDir * -0.22 : 0;
-      const turnTilt = racer.steerAngle * Math.min(1, Math.abs(racer.speed) / 35) * 0.08;
-      rig.bodyGroup.rotation.z += (dashTilt + turnTilt - rig.bodyGroup.rotation.z) * Math.min(1, 14 * dt);
-      let targetPitch = 0;
+      // Smooth 4-corner spring-damper suspension heave + longitudinal/lateral weight transfer + slope pitch
+      const bodyDamp = 1 - Math.exp(-12 * dt);
+      const targetHeave = racer.suspensionHeave ?? 0;
+      rig.bodyGroup.position.y += (targetHeave - rig.bodyGroup.position.y) * bodyDamp;
+
+      const dashTilt = racer.dashTimer > 0 ? racer.dashDir * -0.18 : 0;
+      const weightRoll =
+        racer.weightRoll ?? interp.steerAngle * Math.min(1, Math.abs(racer.speed) / 35) * 0.08;
+      rig.bodyGroup.rotation.z += (dashTilt + weightRoll - rig.bodyGroup.rotation.z) * bodyDamp;
+
+      let slopePitch = 0;
       if (this.isOpenWorld) {
-        targetPitch =
+        slopePitch =
           surfaceY > groundY + 0.35
             ? -Math.atan2(racer.vy ?? 0, Math.max(18, Math.abs(racer.speed))) * 0.65
             : getOpenWorldSlopePitch(rx, rz, heading);
       } else {
-        targetPitch = getTrackSlopePitch(rx, rz, heading, this.compiledTrack, racer.trackT);
+        slopePitch = getTrackSlopePitch(rx, rz, heading, this.compiledTrack, racer.trackT);
       }
-      rig.bodyGroup.rotation.x += (targetPitch - rig.bodyGroup.rotation.x) * Math.min(1, 14 * dt);
+      const weightPitch = racer.weightPitch ?? 0;
+      rig.bodyGroup.rotation.x += (slopePitch + weightPitch - rig.bodyGroup.rotation.x) * bodyDamp;
 
-      // Front wheel steering & tire rotation (skip on distant LOD2 silhouettes)
+      // Real 4-corner movable wheels: Ackermann front steering, differential + anti-aliased continuous spin, & suspension travel
       if (lod < 2) {
-        for (const pivot of rig.frontWheelPivots) {
-          pivot.rotation.y = -racer.steerAngle * 0.45;
+        const radius = Math.max(0.22, racer.wheelRadius ?? 0.34);
+        const absSpeed = Math.abs(racer.speed);
+        const speedSteerAtten = 1 / (1 + absSpeed * 0.016);
+        const baseSteerRad = -interp.steerAngle * 0.58 * speedSteerAtten;
+        const steerDamp = 1 - Math.exp(-15 * dt);
+        const liftDamp = 1 - Math.exp(-14 * dt);
+        const yawRate = racer.yawRate ?? 0;
+        const driftFactor = racer.driftFactor ?? 0;
+        const isAirborne = this.isOpenWorld && surfaceY > groundY + 0.35;
+        const rawAngVel =
+          typeof racer.wheelAngularVel === 'number' && Number.isFinite(racer.wheelAngularVel)
+            ? racer.wheelAngularVel
+            : racer.speed / radius;
+
+        if (rig.wheelCorners.length > 0) {
+          for (const corner of rig.wheelCorners) {
+            // 1. Ackermann steering on front wheels (inner wheel turns sharper than outer wheel)
+            if (corner.steerPivot) {
+              let ackermannMult = 1.0;
+              if (Math.abs(baseSteerRad) > 0.01) {
+                const turningLeft = baseSteerRad > 0;
+                const isInner = turningLeft ? corner.isLeft : !corner.isLeft;
+                ackermannMult = isInner ? 1.12 : 0.90;
+              }
+              const targetSteer = baseSteerRad * ackermannMult;
+              corner.currentSteer += (targetSteer - corner.currentSteer) * steerDamp;
+              corner.steerPivot.rotation.y = corner.currentSteer;
+            }
+
+            // 2. Differential per-wheel speed + rear drift/acceleration wheelspin + anti-wagon-wheel visual compression
+            const cornerDiffOmega = ((corner.isLeft ? -1 : 1) * yawRate * 0.85) / radius;
+            let cornerOmega = rawAngVel + cornerDiffOmega;
+            if (!corner.isFront && driftFactor > 0.2 && racer.speed > 5) {
+              cornerOmega *= 1 + driftFactor * 0.22;
+            }
+            // Exact 1:1 ground-matched rolling below ~22 m/s (~80 km/h); smoothly compress high-speed visual omega
+            // so spoked rims continuously whirl forward instead of freezing/reversing from 60Hz temporal aliasing.
+            const linearThreshold = 22 / radius;
+            const absOmega = Math.abs(cornerOmega);
+            const visualOmega =
+              absOmega <= linearThreshold
+                ? cornerOmega
+                : Math.sign(cornerOmega) *
+                  (linearThreshold + 18 * Math.tanh((absOmega - linearThreshold) / 36));
+            corner.visualSpin = (corner.visualSpin + visualOmega * dt) % (Math.PI * 2000);
+            corner.spinNode.rotation.x = corner.visualSpin;
+
+            // 3. Per-corner vertical suspension travel counter-acting body pitch/roll/heave to keep tires planted
+            const targetLift = isAirborne
+              ? -0.045
+              : Math.max(
+                  -0.05,
+                  Math.min(
+                    0.05,
+                    -rig.bodyGroup.position.y * 0.65 +
+                      (corner.isFront ? 1 : -1) * weightPitch * 0.42 +
+                      (corner.isLeft ? -1 : 1) * weightRoll * 0.36,
+                  ),
+                );
+            corner.currentLift += (targetLift - corner.currentLift) * liftDamp;
+            corner.suspensionNode.position.y = corner.baseY + corner.currentLift;
+          }
+        } else {
+          for (const pivot of rig.frontWheelPivots) {
+            pivot.rotation.y = baseSteerRad;
+          }
+          const spinDelta = (racer.speed / radius) * dt;
+          for (const wheel of rig.wheelMeshes) {
+            wheel.rotation.x += spinDelta;
+          }
         }
-        const spinDelta = (racer.speed / 0.37) * dt;
-        for (const wheel of rig.wheelMeshes) {
-          wheel.rotation.x += spinDelta;
-        }
+      }
+
+      rig.customPartsGroup.visible = lod < 2;
+
+      // Emit surface dust / spray / snow / tire drift smoke particles for local & nearby cars
+      if (this.mode === 'race' && !this.paused && (isLocalPlayer || distSq < 38 * 38)) {
+        this.surfaceParticles.emitForVehicle(
+          rx,
+          surfaceY,
+          rz,
+          heading,
+          racer.speed,
+          racer.surface ?? 'asphalt',
+          racer.driftFactor ?? 0,
+          dt,
+        );
       }
 
       // Hit flash decay
@@ -2089,6 +2463,8 @@ for (let y = 4; y < 320; y += step) {
         setCarHitFlash(rig, nextFt > 0);
       }
     }
+
+    this.surfaceParticles.update(dt);
   }
 
   private syncWeatherAndRender(dt: number, nowMs: number): void {
@@ -2143,6 +2519,7 @@ for (let y = 4; y < 320; y += step) {
     const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
 
     this.dashBufferTimer = Math.max(0, this.dashBufferTimer - dt);
+    this.nitroBufferTimer = Math.max(0, this.nitroBufferTimer - dt);
     if (this.ramBannerTimer > 0) {
       this.ramBannerTimer -= dt;
       if (this.ramBannerTimer <= 0) this.recentRamBanner = null;
@@ -2187,6 +2564,15 @@ for (let y = 4; y < 320; y += step) {
       this.garageAngularVel = nextRot.angularVel;
       if (this.garageCarRig) {
         this.garageCarRig.root.rotation.y = this.garageAngle;
+        // Subtle front wheel steering showcase responsive to turntable motion so wheels feel alive in Garage
+        const targetGarageSteer = Math.max(-0.32, Math.min(0.32, -this.garageAngularVel * 0.085));
+        const garageSteerDamp = 1 - Math.exp(-8 * dt);
+        for (const corner of this.garageCarRig.wheelCorners) {
+          if (corner.steerPivot) {
+            corner.currentSteer += (targetGarageSteer - corner.currentSteer) * garageSteerDamp;
+            corner.steerPivot.rotation.y = corner.currentSteer;
+          }
+        }
       }
       this.garageShadowPivot.rotation.y = this.garageAngle;
       this.applyGarageCameraFraming();
@@ -2275,7 +2661,7 @@ for (let y = 4; y < 320; y += step) {
           r.steerAngle += (target.steerAngle - r.steerAngle) * interpAlpha;
         }
       } else {
-        // Local solo physics simulation
+        // Local solo fixed-timestep physics simulation (frame-rate independent 60 Hz substeps)
         if (this.raceStatus === 'countdown') {
           this.countdownMs -= dt * 1000;
           const sec = Math.ceil(Math.max(0, this.countdownMs) / 1000);
@@ -2288,80 +2674,107 @@ for (let y = 4; y < 320; y += step) {
             this.raceStatus = 'racing';
           }
         } else if (this.raceStatus === 'racing') {
-          this.elapsedMs += dt * 1000;
           const playerInput = this.sampleLocalInput();
-          let botIdx = 0;
+          let firstSubstep = true;
 
-          if (this.isOpenWorld) {
-            for (const r of this.localRacers) {
-              const inp = r.isBot
-                ? computeOpenWorldBotInput(r, this.localRacers, botIdx++)
-                : playerInput;
-              const res = stepOpenWorldVehicle(r, inp, dt, this.elapsedMs, this.currentWeather);
-              if (r.id === this.localId) {
-                if (res.dashed) soundEngine.playDash();
-                if (res.boosted) soundEngine.playBoost();
+          advanceFixedTimestep(
+            this.physicsAccum,
+            dt,
+            (fixedDt) => {
+              this.snapshotPreviousPhysicsPoses();
+              this.elapsedMs += fixedDt * 1000;
+              // Consume one-shot dash only on the first substep of the frame
+              const stepPlayerInput = firstSubstep ? playerInput : { ...playerInput, dash: 0 as const };
+              firstSubstep = false;
+              let botIdx = 0;
+
+              if (this.isOpenWorld) {
+                for (const r of this.localRacers) {
+                  const inp = r.isBot
+                    ? computeOpenWorldBotInput(r, this.localRacers, botIdx++)
+                    : stepPlayerInput;
+                  const res = stepOpenWorldVehicle(r, inp, fixedDt, this.elapsedMs, this.currentWeather);
+                  if (r.id === this.localId) {
+                    if (res.dashed) soundEngine.playDash();
+                    if (res.boosted) soundEngine.playBoost();
+                  }
+                }
+
+                const hits = resolveVehicleCollisions(this.localRacers, now);
+                for (const h of hits) {
+                  this.triggerHitEffects(h);
+                }
+                updateStandings(this.localRacers);
+              } else {
+                for (const r of this.localRacers) {
+                  const inp = r.isBot
+                    ? computeBotInput(r, this.localRacers, this.compiledTrack, botIdx++)
+                    : stepPlayerInput;
+                  const res = stepVehicle(
+                    r,
+                    inp,
+                    this.compiledTrack,
+                    fixedDt,
+                    this.elapsedMs,
+                    this.totalLaps,
+                    this.currentWeather,
+                  );
+                  if (r.id === this.localId) {
+                    if (res.dashed) soundEngine.playDash();
+                    if (res.boosted) soundEngine.playBoost();
+                    if (res.lapCompleted) soundEngine.playLap(r.finished);
+                    if (res.wallImpact > 0.15 && now - this.lastWallImpactAtMs > 180) {
+                      this.lastWallImpactAtMs = now;
+                      this.trauma = Math.min(1, this.trauma + res.wallImpact * 0.42);
+                      soundEngine.playRamImpact(Math.min(1.1, 0.3 + res.wallImpact * 0.75));
+                    }
+                  }
+                }
+
+                const hits = resolveVehicleCollisions(this.localRacers, now);
+                for (const h of hits) {
+                  this.triggerHitEffects(h);
+                }
+
+                const obsHits = resolveObstacleCollisions(
+                  this.localRacers,
+                  this.compiledTrack,
+                  this.brokenObstacleUntil,
+                  now,
+                );
+                for (const h of obsHits) {
+                  this.triggerHitEffects(h);
+                }
+
+                if (this.placedPropBoxes.length > 0) {
+                  const propHits = resolvePlacedPropCollisions(
+                    this.localRacers,
+                    this.placedPropBoxes,
+                    this.compiledTrack,
+                    now,
+                  );
+                  for (const h of propHits) {
+                    this.triggerHitEffects(h);
+                  }
+                }
+
+                updateStandings(this.localRacers);
+
+                const local = this.localRacers.find((r) => r.id === this.localId);
+                if (local?.finished) {
+                  this.raceStatus = 'finished';
+                  soundEngine.stopEngine();
+                }
               }
-            }
+            },
+            FIXED_PHYSICS_DT,
+            5,
+          );
 
-            const hits = resolveVehicleCollisions(this.localRacers, now);
-            for (const h of hits) {
-              this.triggerHitEffects(h);
-            }
-            updateStandings(this.localRacers);
-          } else {
-            for (const r of this.localRacers) {
-              const inp = r.isBot
-                ? computeBotInput(r, this.localRacers, this.compiledTrack, botIdx++)
-                : playerInput;
-              const res = stepVehicle(r, inp, this.compiledTrack, dt, this.elapsedMs, this.totalLaps, this.currentWeather);
-              if (r.id === this.localId) {
-                if (res.dashed) soundEngine.playDash();
-                if (res.boosted) soundEngine.playBoost();
-                if (res.lapCompleted) soundEngine.playLap(r.finished);
-              }
-            }
-
-            const hits = resolveVehicleCollisions(this.localRacers, now);
-            for (const h of hits) {
-              this.triggerHitEffects(h);
-            }
-
-            const obsHits = resolveObstacleCollisions(
-              this.localRacers,
-              this.compiledTrack,
-              this.brokenObstacleUntil,
-              now,
-            );
-            for (const h of obsHits) {
-              this.triggerHitEffects(h);
-            }
-
-            if (this.placedPropBoxes.length > 0) {
-              const propHits = resolvePlacedPropCollisions(
-                this.localRacers,
-                this.placedPropBoxes,
-                this.compiledTrack,
-                now,
-              );
-              for (const h of propHits) {
-                this.triggerHitEffects(h);
-              }
-            }
-
-            if (this.builtTrack) {
-              for (const [obsId, mesh] of this.builtTrack.obstacleMeshes.entries()) {
-                const until = this.brokenObstacleUntil.get(obsId) ?? 0;
-                mesh.visible = now >= until;
-              }
-            }
-
-            updateStandings(this.localRacers);
-
-            const local = this.localRacers.find((r) => r.id === this.localId);
-            if (local?.finished) {
-              this.raceStatus = 'finished';
-              soundEngine.stopEngine();
+          if (!this.isOpenWorld && this.builtTrack) {
+            for (const [obsId, mesh] of this.builtTrack.obstacleMeshes.entries()) {
+              const until = this.brokenObstacleUntil.get(obsId) ?? 0;
+              mesh.visible = now >= until;
             }
           }
         }
@@ -2377,66 +2790,75 @@ for (let y = 4; y < 320; y += step) {
       this.syncVisualCarRigs(dt);
     }
 
-    // Chase Camera following local car
+    // 4-Mode Driving Camera following interpolated local car pose (Chase / Hood / Bumper / Far Chase)
     const local = this.localRacers.find((r) => r.id === this.localId) ?? this.localRacers[0];
     if (local) {
       const correction =
         this.isOnline && local.id === this.localId ? this.onlineVisualCorrection : null;
-      const localX = local.x + (correction?.x ?? 0);
-      const localZ = local.z + (correction?.z ?? 0);
-      const localHeading = local.heading + (correction?.heading ?? 0);
-      const fwdX = Math.sin(localHeading);
-      const fwdZ = Math.cos(localHeading);
+      const interp = this.getInterpolatedRacerPose(local);
+      const localX = interp.x + (correction?.x ?? 0);
+      const localZ = interp.z + (correction?.z ?? 0);
+      const localHeading = interp.heading + (correction?.heading ?? 0);
       const groundY = this.getSurfaceElevation(localX, localZ, local.trackT);
-      const localSurfaceY = this.isOpenWorld ? Math.max(groundY, local.y ?? groundY) : groundY;
-      const speedRatio = Math.max(0, local.speed) / 60;
-      const framing = computeChaseCameraFraming(
-        this.camera.aspect,
-        speedRatio,
-        local.boostTimer > 0,
-      );
-      const desiredX = localX - fwdX * framing.chaseDist;
-      const desiredZ = localZ - fwdZ * framing.chaseDist;
-      const camSurfaceY = this.getSurfaceElevation(desiredX, desiredZ, local.trackT);
-      const desiredY = Math.max(
-        localSurfaceY + framing.chaseHeight,
-        camSurfaceY + framing.minGroundClearance,
-      );
-      const lookX = localX + fwdX * framing.lookAheadDist;
-      const lookZ = localZ + fwdZ * framing.lookAheadDist;
-      const aheadSurfaceY = this.getSurfaceElevation(lookX, lookZ, local.trackT);
-      const targetLookY = localSurfaceY * 0.6 + aheadSurfaceY * 0.4 + framing.lookHeight;
+      const localSurfaceY = this.isOpenWorld ? Math.max(groundY, interp.y) : groundY;
+      const slopePitch = this.isOpenWorld
+        ? getOpenWorldSlopePitch(localX, localZ, localHeading)
+        : getTrackSlopePitch(localX, localZ, localHeading, this.compiledTrack, local.trackT);
 
-      const camDamp = 1 - Math.exp(-12.5 * dt);
-      this.camPos.lerp(_v3A.set(desiredX, desiredY, desiredZ), camDamp);
-      this.camLook.lerp(
-        _v3B.set(lookX, targetLookY, lookZ),
-        1 - Math.exp(-16 * dt),
-      );
+      const pose = computeDrivingCameraPose({
+        mode: this.drivingCameraMode,
+        modelId: local.car.modelId,
+        aspect: this.camera.aspect,
+        x: localX,
+        y: localSurfaceY,
+        z: localZ,
+        heading: localHeading,
+        speed: local.speed,
+        boostActive: local.boostTimer > 0 || Boolean(local.nitroActive),
+        steerAngle: interp.steerAngle,
+        driftFactor: local.driftFactor ?? 0,
+        weightPitch: local.weightPitch ?? 0,
+        weightRoll: local.weightRoll ?? 0,
+        suspensionHeave: local.suspensionHeave ?? 0,
+        slopePitch,
+        sampleGroundY: (gx, gz) => this.getSurfaceElevation(gx, gz, local.trackT),
+      });
 
-      // Decaying trauma shake
-      const shake = this.trauma * this.trauma;
+      const posDamp = 1 - Math.exp(-pose.followDamp * dt);
+      const lookDamp = 1 - Math.exp(-pose.lookDamp * dt);
+      this.camPos.lerp(_v3A.set(pose.posX, pose.posY, pose.posZ), posDamp);
+      this.camLook.lerp(_v3B.set(pose.lookX, pose.lookY, pose.lookZ), lookDamp);
+      this.camRoll += (pose.rollRad - this.camRoll) * Math.min(1, 10 * dt);
+
+      // Decaying trauma shake (scaled down slightly in close hood/bumper views to preserve sightline clarity)
+      const shakeScale =
+        this.drivingCameraMode === 'hood' || this.drivingCameraMode === 'bumper' ? 0.5 : 1.0;
+      const shake = this.trauma * this.trauma * shakeScale;
       const shakeX = (Math.random() - 0.5) * shake * 0.85;
       const shakeY = (Math.random() - 0.5) * shake * 0.55;
 
       this.camera.position.set(this.camPos.x + shakeX, this.camPos.y + shakeY, this.camPos.z);
+      this.camera.up.set(Math.sin(this.camRoll), Math.cos(this.camRoll), 0);
       this.camera.lookAt(this.camLook);
 
-      const targetFov = framing.fov;
-      this.camFov += (targetFov - this.camFov) * Math.min(1, 6 * dt);
+      this.camFov += (pose.fov - this.camFov) * Math.min(1, 7 * dt);
       if (Math.abs(this.camera.fov - this.camFov) > 0.05) {
         this.camera.fov = this.camFov;
         this.camera.updateProjectionMatrix();
       }
 
+      const rpmRatio =
+        local.rpm && local.redlineRpm
+          ? Math.max(0, Math.min(1.15, local.rpm / local.redlineRpm))
+          : Math.max(0, Math.abs(local.speed)) / 65;
       soundEngine.updateEngine(
-        speedRatio,
-        local.boostTimer > 0 || local.dashTimer > 0,
+        rpmRatio,
+        local.boostTimer > 0 || local.dashTimer > 0 || Boolean(local.nitroActive),
         !this.paused && this.raceStatus === 'racing',
       );
     }
 
-    if (!this.isOnline && now - this.lastHudEmitAt >= 100) {
+    if (!this.isOnline && now - this.lastHudEmitAt >= 90) {
       this.lastHudEmitAt = now;
       this.emitHud(Math.ceil(Math.max(0, this.countdownMs) / 1000));
     }
@@ -2472,6 +2894,18 @@ for (let y = 4; y < 320; y += step) {
       activeZone: local.currentZone,
       distanceKm: local.distanceKm ?? 0,
       localHeading: local.heading,
+      gear: local.gear ?? 1,
+      rpm: Math.round(local.rpm ?? 1200),
+      redlineRpm: Math.round(local.redlineRpm ?? 8000),
+      nitro: Math.max(0, Math.min(1, (local.nitro ?? 100) / 100)),
+      nitroActive: Boolean(local.nitroActive),
+      nitroTimer: Math.max(0, local.nitroTimer ?? 0),
+      nitroCooldown: Math.max(0, local.nitroCooldown ?? 0),
+      surface: local.surface ?? 'asphalt',
+      driftFactor: Math.max(0, Math.min(1, local.driftFactor ?? 0)),
+      driftMode: this.driftModeEnabled,
+      cameraMode: this.drivingCameraMode,
+      recoveryCooldown: Math.max(0, local.recoveryCooldown ?? 0),
     });
   }
 
@@ -2522,33 +2956,13 @@ for (let y = 4; y < 320; y += step) {
     this.performanceMonitor.dispose();
 
     this.clearRaceCars();
+    this.surfaceParticles.dispose();
     if (this.garageBgTexture) {
       this.garageBgTexture.dispose();
       this.garageBgTexture = null;
     }
     if (this.garageCarRig) this.garageCarRig.dispose();
-    const disposedGeos = new Set<THREE.BufferGeometry>();
-    const disposedMats = new Set<THREE.Material>();
-    this.garageGroup.traverse((obj) => {
-      if ((obj as THREE.Mesh).isMesh) {
-        const mesh = obj as THREE.Mesh;
-        if (!disposedGeos.has(mesh.geometry)) {
-          disposedGeos.add(mesh.geometry);
-          mesh.geometry.dispose();
-        }
-        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-        for (const m of mats) {
-          if (!disposedMats.has(m)) {
-            disposedMats.add(m);
-            const stdMat = m as THREE.MeshBasicMaterial;
-            if (stdMat.map) {
-              stdMat.map.dispose();
-            }
-            m.dispose();
-          }
-        }
-      }
-    });
+    disposeObject3D(this.garageGroup, { disposeTextures: true });
     this.weatherController.dispose();
     if (this.builtTrack) this.builtTrack.dispose();
     this.renderer.dispose();

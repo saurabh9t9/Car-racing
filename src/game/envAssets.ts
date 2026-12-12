@@ -1,9 +1,12 @@
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
-import { KTX2Loader } from 'three/examples/jsm/loaders/KTX2Loader.js';
-import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
+import type { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import {
+  createConfiguredGltfLoader,
+  initSharedKtx2Support,
+  toFloat32Attribute,
+  withPromiseTimeout,
+} from './threeUtils';
 import { resolveEnvMaterialFlags } from '../shared/envMaterial';
 import { getEnvModelOrientationFix } from '../shared/envTransforms';
 import type { TrackTheme } from '../shared/types';
@@ -220,45 +223,13 @@ const completedThemes = new Set<TrackTheme>();
 const pendingEnvLoads = new Map<EnvModelId, Promise<void>>();
 const parsedGlbSceneCache = new Map<string, Promise<THREE.Group>>();
 let envLoader: GLTFLoader | null = null;
-let envKtx2Loader: KTX2Loader | null = null;
-let envKtx2Detected = false;
 
 function withEnvTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const timer =
-      typeof window !== 'undefined'
-        ? window.setTimeout(() => reject(new Error(`Timed out after ${ms}ms loading ${label}`)), ms)
-        : setTimeout(() => reject(new Error(`Timed out after ${ms}ms loading ${label}`)), ms);
-    promise.then(
-      (val) => {
-        if (typeof window !== 'undefined') window.clearTimeout(timer);
-        else clearTimeout(timer);
-        resolve(val);
-      },
-      (err) => {
-        if (typeof window !== 'undefined') window.clearTimeout(timer);
-        else clearTimeout(timer);
-        reject(err);
-      },
-    );
-  });
+  return withPromiseTimeout(promise, ms, `loading ${label}`);
 }
 
 export function initEnvKtx2Support(renderer: THREE.WebGLRenderer): void {
-  if (envKtx2Detected) return;
-  try {
-    if (!envKtx2Loader) {
-      envKtx2Loader = new KTX2Loader();
-      envKtx2Loader.setTranscoderPath('/basis/');
-    }
-    envKtx2Loader.detectSupport(renderer);
-    envKtx2Detected = true;
-    if (envLoader) {
-      envLoader.setKTX2Loader(envKtx2Loader);
-    }
-  } catch {
-    // Ignore if KTX2 feature detection fails on software/fallback contexts
-  }
+  initSharedKtx2Support(renderer);
 }
 
 const COMMON_ENV_MODEL_IDS: readonly EnvModelId[] = [
@@ -396,16 +367,7 @@ export const OPEN_WORLD_ENV_MODEL_IDS: readonly EnvModelId[] = [
 
 function getEnvGltfLoader(): GLTFLoader {
   if (!envLoader) {
-    const loader = new GLTFLoader();
-    loader.setResourcePath('/models/env/');
-    loader.setMeshoptDecoder(MeshoptDecoder);
-    const draco = new DRACOLoader();
-    draco.setDecoderPath('/draco/');
-    loader.setDRACOLoader(draco);
-    if (envKtx2Loader && envKtx2Detected) {
-      loader.setKTX2Loader(envKtx2Loader);
-    }
-    envLoader = loader;
+    envLoader = createConfiguredGltfLoader({ resourcePath: '/models/env/' });
   }
   return envLoader;
 }
@@ -816,20 +778,6 @@ function normalizeEnvModel(
 }
 
 const _identityMatrix = new THREE.Matrix4();
-
-function toFloat32Attribute(attr: THREE.BufferAttribute | THREE.InterleavedBufferAttribute): THREE.BufferAttribute {
-  const count = attr.count;
-  const itemSize = attr.itemSize;
-  const out = new Float32Array(count * itemSize);
-  for (let i = 0; i < count; i++) {
-    const base = i * itemSize;
-    out[base] = attr.getX(i);
-    if (itemSize > 1) out[base + 1] = attr.getY(i);
-    if (itemSize > 2) out[base + 2] = attr.getZ(i);
-    if (itemSize > 3) out[base + 3] = attr.getW(i);
-  }
-  return new THREE.BufferAttribute(out, itemSize, false);
-}
 
 function normalizeGeometryForMerge(
   sourceGeo: THREE.BufferGeometry,

@@ -1,3 +1,5 @@
+import { clamp, lerp } from './math';
+
 export interface ChaseCameraFraming {
   chaseDist: number;
   chaseHeight: number;
@@ -5,14 +7,6 @@ export interface ChaseCameraFraming {
   lookHeight: number;
   fov: number;
   minGroundClearance: number;
-}
-
-function clamp(v: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, v));
-}
-
-function lerp(a: number, b: number, t: number): number {
-  return a + (b - a) * t;
 }
 
 /**

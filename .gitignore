@@ -10,3 +10,4 @@ coverage/
 .aistudio/
 data/admin-auth.json
 data/object-storage/
+.vehicle-pipeline/

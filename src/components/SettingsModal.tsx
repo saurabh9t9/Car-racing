@@ -875,8 +875,8 @@ export const CustomTracksSection: React.FC<CustomTracksSectionProps> = ({
       }
 
       const [tracksRes, draftsRes] = await Promise.all([
-        fetch('/api/tracks?scope=mine', { credentials: 'same-origin' }),
-        fetch('/api/drafts', { credentials: 'same-origin' }),
+        apiFetch('/api/tracks?scope=mine'),
+        apiFetch('/api/drafts'),
       ]);
 
       if (tracksRes.ok) {
@@ -914,7 +914,7 @@ export const CustomTracksSection: React.FC<CustomTracksSectionProps> = ({
     setBusyTrackId(trackId);
     setError(null);
     try {
-      const res = await fetch(`/api/tracks/${encodeURIComponent(trackId)}`, { credentials: 'same-origin' });
+      const res = await apiFetch(`/api/tracks/${encodeURIComponent(trackId)}`);
       const data = (await res.json()) as { track?: TrackDefinition; error?: string };
       if (!res.ok || !data.track) {
         throw new Error(data.error || 'Could not load track for editing.');

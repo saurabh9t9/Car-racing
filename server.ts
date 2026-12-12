@@ -57,6 +57,7 @@ import {
   computeBotInput,
   createGridRacers,
   DEFAULT_CAR_CONFIG,
+  recoverCircuitVehicle,
   resolveObstacleCollisions,
   resolvePlacedPropCollisions,
   resolveVehicleCollisions,
@@ -69,6 +70,7 @@ import {
   createOpenWorldRacers,
   OPEN_WORLD_TRACK_DEF,
   OPEN_WORLD_TRACK_ID,
+  recoverOpenWorldVehicle,
   stepOpenWorldVehicle,
   warpRacerToZone,
 } from './src/shared/openWorld';
@@ -446,9 +448,27 @@ export async function createTurboDrifterApp(options?: {
     res.json({ track });
   });
 
+  const parseCommunityTrackBody = (
+    body: Record<string, unknown>,
+    authorFallback: string | undefined,
+  ) => ({
+    name: String(body.name ?? 'Custom Circuit'),
+    author: authorFallback || String(body.author ?? 'Driver'),
+    theme: isTrackTheme(body.theme) ? body.theme : 'alpine',
+    roadWidth: Number(body.roadWidth ?? 18),
+    controlPoints: body.controlPoints as Parameters<typeof createCommunityTrack>[0]['controlPoints'],
+    boostPads: Array.isArray(body.boostPads) ? body.boostPads : [0.15, 0.55],
+    obstacles: Array.isArray(body.obstacles) ? body.obstacles : [],
+    elevationScale: typeof body.elevationScale === 'number' ? body.elevationScale : undefined,
+    curbStyle: body.curbStyle as Parameters<typeof createCommunityTrack>[0]['curbStyle'],
+    builderTrack: body.builderTrack as Parameters<typeof createCommunityTrack>[0]['builderTrack'],
+    builderEnvironment: body.builderEnvironment as Parameters<typeof createCommunityTrack>[0]['builderEnvironment'],
+    placedProps: Array.isArray(body.placedProps) ? body.placedProps : undefined,
+  });
+
   // Protected Track Publishing: requires authenticated Supabase user; binds canonical ownerId = req.authUser.id
   app.post('/api/tracks', requireAuth, async (req: AuthenticatedRequest, res) => {
-    const body = req.body ?? {};
+    const body = (req.body ?? {}) as Record<string, unknown>;
     if (!Array.isArray(body.controlPoints) || body.controlPoints.length < 5) {
       res.status(400).json({ error: 'Track must have at least 5 control points.' });
       return;
@@ -456,20 +476,7 @@ export async function createTurboDrifterApp(options?: {
     try {
       const ownerUuid = req.authUser!.id;
       const created = await createCommunityTrack(
-        {
-          name: String(body.name ?? 'Custom Circuit'),
-          author: req.authUser!.name || String(body.author ?? 'Driver'),
-          theme: isTrackTheme(body.theme) ? body.theme : 'alpine',
-          roadWidth: Number(body.roadWidth ?? 18),
-          controlPoints: body.controlPoints,
-          boostPads: Array.isArray(body.boostPads) ? body.boostPads : [0.15, 0.55],
-          obstacles: Array.isArray(body.obstacles) ? body.obstacles : [],
-          elevationScale: typeof body.elevationScale === 'number' ? body.elevationScale : undefined,
-          curbStyle: body.curbStyle,
-          builderTrack: body.builderTrack,
-          builderEnvironment: body.builderEnvironment,
-          placedProps: Array.isArray(body.placedProps) ? body.placedProps : undefined,
-        },
+        parseCommunityTrackBody(body, req.authUser!.name),
         { creatorId: ownerUuid, ownerId: ownerUuid },
       );
       res.status(201).json({ track: created });
@@ -483,7 +490,7 @@ export async function createTurboDrifterApp(options?: {
   });
 
   app.put('/api/tracks/:id', requireAuth, async (req: AuthenticatedRequest, res) => {
-    const body = req.body ?? {};
+    const body = (req.body ?? {}) as Record<string, unknown>;
     if (!Array.isArray(body.controlPoints) || body.controlPoints.length < 5) {
       res.status(400).json({ error: 'Track must have at least 5 control points.' });
       return;
@@ -494,20 +501,7 @@ export async function createTurboDrifterApp(options?: {
       const result = await updateCommunityTrack(
         String(req.params.id || ''),
         { creatorId, isAdmin },
-        {
-          name: String(body.name ?? 'Custom Circuit'),
-          author: req.authUser!.name || String(body.author ?? 'Driver'),
-          theme: isTrackTheme(body.theme) ? body.theme : 'alpine',
-          roadWidth: Number(body.roadWidth ?? 18),
-          controlPoints: body.controlPoints,
-          boostPads: Array.isArray(body.boostPads) ? body.boostPads : [0.15, 0.55],
-          obstacles: Array.isArray(body.obstacles) ? body.obstacles : [],
-          elevationScale: typeof body.elevationScale === 'number' ? body.elevationScale : undefined,
-          curbStyle: body.curbStyle,
-          builderTrack: body.builderTrack,
-          builderEnvironment: body.builderEnvironment,
-          placedProps: Array.isArray(body.placedProps) ? body.placedProps : undefined,
-        },
+        parseCommunityTrackBody(body, req.authUser!.name),
       );
       if (!result.ok) {
         res.status(result.status).json({ error: result.error });
@@ -618,7 +612,7 @@ export async function createTurboDrifterApp(options?: {
 
           if (room.config.mode === 'open_world') {
             for (const racer of room.racers) {
-              let input: RaceInput = { throttle: 0, brake: 0, steer: 0, dash: 0 };
+              let input: RaceInput = { throttle: 0, brake: 0, steer: 0, dash: 0, handbrake: 0, nitro: 0 };
               if (racer.isBot) {
                 input = computeOpenWorldBotInput(racer, room.racers, botCounter++);
               } else {
@@ -645,7 +639,7 @@ export async function createTurboDrifterApp(options?: {
             }
           } else if (room.compiledTrack) {
             for (const racer of room.racers) {
-              let input: RaceInput = { throttle: 0, brake: 0, steer: 0, dash: 0 };
+              let input: RaceInput = { throttle: 0, brake: 0, steer: 0, dash: 0, handbrake: 0, nitro: 0 };
               if (racer.isBot) {
                 input = computeBotInput(racer, room.racers, room.compiledTrack, botCounter++);
               } else {
@@ -872,7 +866,7 @@ export async function createTurboDrifterApp(options?: {
           name: safeName,
           car: safeCar,
           ready: true,
-          input: { throttle: 0, brake: 0, steer: 0, dash: 0 },
+          input: { throttle: 0, brake: 0, steer: 0, dash: 0, handbrake: 0, nitro: 0 },
           inputSequence: 0,
           inputAck: 0,
         };
@@ -949,7 +943,7 @@ export async function createTurboDrifterApp(options?: {
           name: safeName,
           car: safeCar,
           ready: true,
-          input: { throttle: 0, brake: 0, steer: 0, dash: 0 },
+          input: { throttle: 0, brake: 0, steer: 0, dash: 0, handbrake: 0, nitro: 0 },
           inputSequence: 0,
           inputAck: 0,
         };
@@ -1064,7 +1058,7 @@ export async function createTurboDrifterApp(options?: {
         const racer = room.racers.find((r) => r.id === playerId);
         if (racer) {
           warpRacerToZone(racer, msg.zone, 0);
-          player.input = { throttle: 0, brake: 0, steer: 0, dash: 0 };
+          player.input = { throttle: 0, brake: 0, steer: 0, dash: 0, handbrake: 0, nitro: 0 };
           player.inputAck = player.inputSequence;
           broadcastRoom(room);
         }
@@ -1073,16 +1067,41 @@ export async function createTurboDrifterApp(options?: {
         if (!isWeatherPreset(msg.weather)) return;
         room.config.weather = normalizeWeatherPreset(msg.weather, 'alpine');
         broadcastRoom(room);
+      } else if (msg.type === 'race:recover') {
+        if (room.status !== 'racing') return;
+        const racer = room.racers.find((r) => r.id === playerId);
+        if (!racer) return;
+        const recovered =
+          room.config.mode === 'open_world'
+            ? recoverOpenWorldVehicle(racer, room.racers)
+            : room.compiledTrack
+              ? recoverCircuitVehicle(racer, room.compiledTrack, room.racers)
+              : false;
+        if (recovered) {
+          player.input = { throttle: 0, brake: 0, steer: 0, dash: 0, handbrake: 0, nitro: 0 };
+          player.inputAck = player.inputSequence;
+          broadcastRoom(room);
+        }
       } else if (msg.type === 'race:input') {
         if (room.status !== 'racing') return;
         if (!msg.input || typeof msg.input !== 'object') return;
         if (!Number.isSafeInteger(msg.sequence) || msg.sequence <= player.inputSequence) return;
+        const clampUnit = (v: unknown) => {
+          const n = Number(v);
+          return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 0;
+        };
+        const clampSigned = (v: unknown) => {
+          const n = Number(v);
+          return Number.isFinite(n) ? Math.max(-1, Math.min(1, n)) : 0;
+        };
         player.inputSequence = msg.sequence;
         player.input = {
-          throttle: Math.max(0, Math.min(1, Number(msg.input.throttle) || 0)),
-          brake: Math.max(0, Math.min(1, Number(msg.input.brake) || 0)),
-          steer: Math.max(-1, Math.min(1, Number(msg.input.steer) || 0)),
+          throttle: clampUnit(msg.input.throttle),
+          brake: clampUnit(msg.input.brake),
+          steer: clampSigned(msg.input.steer),
           dash: msg.input.dash === -1 || msg.input.dash === 1 ? msg.input.dash : (player.input.dash || 0),
+          handbrake: clampUnit(msg.input.handbrake),
+          nitro: clampUnit(msg.input.nitro),
         };
       }
     });

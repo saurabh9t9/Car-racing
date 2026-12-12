@@ -1,17 +1,46 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { ChassisId, VehicleConfig, WheelId, WingId } from '../shared/types';
+import { disposeObject3D } from './threeUtils';
+import { applyVehicleCustomization, disposeVehicleCustomization } from './vehicleCustomization';
+
+export interface WheelCornerRig {
+  id: 'FL' | 'FR' | 'RL' | 'RR';
+  isFront: boolean;
+  isLeft: boolean;
+  /** Steering pivot node (front wheels only); rotates around local Y for Ackermann steering */
+  steerPivot: THREE.Object3D | null;
+  /** Vertical suspension mount node (steerPivot for front, spinNode for rear) */
+  suspensionNode: THREE.Object3D;
+  /** Spinning wheel hub node; rotates around local +X for forward rolling */
+  spinNode: THREE.Object3D;
+  /** Original resting local Y position of suspensionNode */
+  baseY: number;
+  /** Continuous render-frame wheel spin angle (radians) */
+  visualSpin: number;
+  /** Smoothed steering angle currently applied (radians) */
+  currentSteer: number;
+  /** Smoothed vertical suspension travel offset (meters) */
+  currentLift: number;
+}
 
 export interface CarRig {
   root: THREE.Group;
   bodyGroup: THREE.Group;
   fallbackGroup: THREE.Group;
   glbHolder: THREE.Group;
+  customPartsGroup: THREE.Group;
+  glbRoot: THREE.Object3D | null;
   attachedModelKey: string | null;
-  frontWheelPivots: THREE.Group[];
+  lastConfigKey: string | null;
+  frontWheelPivots: THREE.Object3D[];
   fallbackFrontWheelPivots: THREE.Group[];
   wheelMeshes: THREE.Object3D[];
   fallbackWheelMeshes: THREE.Object3D[];
+  wheelCorners: WheelCornerRig[];
+  fallbackWheelCorners: WheelCornerRig[];
+  wheelOverlayGroups: THREE.Group[];
+  stockSpoilerNodes: THREE.Object3D[];
   bodyMaterials: THREE.MeshStandardMaterial[];
   accentMaterials: THREE.MeshStandardMaterial[];
   headlightMaterial: THREE.MeshStandardMaterial;
@@ -217,24 +246,14 @@ function buildWingMesh(
 }
 
 function disposeGroupMeshes(group: THREE.Object3D): void {
-  group.traverse((obj) => {
-    if ((obj as THREE.Mesh).isMesh) {
-      const mesh = obj as THREE.Mesh;
-      if (!mesh.userData.sharedCustomGeo) {
-        mesh.geometry?.dispose();
-      }
-      if (Array.isArray(mesh.material)) {
-        mesh.material.forEach((m) => {
-          if (m && !m.userData?.sharedCustomMat) m.dispose();
-        });
-      } else if (mesh.material && !mesh.material.userData?.sharedCustomMat) {
-        mesh.material.dispose();
-      }
-    }
+  disposeObject3D(group, {
+    shouldSkipGeometry: (obj) => Boolean(obj.userData.sharedCustomGeo),
+    shouldSkipMaterial: (mat) => Boolean(mat.userData?.sharedCustomMat),
   });
 }
 
 export function clearGlbFromCarRig(rig: CarRig): void {
+  disposeVehicleCustomization(rig);
   if (rig.glbHolder.children.length > 0) {
     disposeGroupMeshes(rig.glbHolder);
     rig.glbHolder.clear();
@@ -242,19 +261,43 @@ export function clearGlbFromCarRig(rig: CarRig): void {
   rig.glbHolder.userData.clonedFlashMats = false;
   rig.glbHolder.visible = false;
   rig.fallbackGroup.visible = true;
+  rig.glbRoot = null;
   rig.attachedModelKey = null;
+  rig.lastConfigKey = null;
   rig.currentLod = 0;
   rig.frontWheelPivots = rig.fallbackFrontWheelPivots;
   rig.wheelMeshes = rig.fallbackWheelMeshes;
+  rig.wheelCorners = rig.fallbackWheelCorners;
+  rig.stockSpoilerNodes = [];
 }
 
 const _wheelLocalCenter = new THREE.Vector3();
 const _wheelLocalSize = new THREE.Vector3();
 const _wheelWorldCenter = new THREE.Vector3();
 
-export function attachGlbToCarRig(rig: CarRig, proto: THREE.Group, modelKey: string): void {
-  if (rig.attachedModelKey === modelKey) return;
+const STANDARD_STEER_PIVOT_NAMES = new Set([
+  'Front_Left_Steering_Pivot',
+  'Front_Right_Steering_Pivot',
+]);
+const STANDARD_WHEEL_PIVOT_NAMES = new Set([
+  'Front_Left_Wheel',
+  'Front_Right_Wheel',
+  'Rear_Left_Wheel',
+  'Rear_Right_Wheel',
+]);
 
+export function attachGlbToCarRig(
+  rig: CarRig,
+  proto: THREE.Group,
+  modelKey: string,
+  config?: VehicleConfig,
+): void {
+  if (rig.attachedModelKey === modelKey) {
+    if (config) applyVehicleCustomization(rig, config);
+    return;
+  }
+
+  disposeVehicleCustomization(rig);
   if (rig.glbHolder.children.length > 0) {
     disposeGroupMeshes(rig.glbHolder);
     rig.glbHolder.clear();
@@ -263,14 +306,30 @@ export function attachGlbToCarRig(rig: CarRig, proto: THREE.Group, modelKey: str
 
   const cloned = proto.clone(true);
   cloned.updateMatrixWorld(true);
-  const glbWheels: THREE.Object3D[] = [];
+  const standardSteerPivots: THREE.Object3D[] = [];
+  const standardWheelPivots: THREE.Object3D[] = [];
+  const stockSpoilers: THREE.Object3D[] = [];
+  const fallbackGlbWheels: THREE.Object3D[] = [];
 
+  const byName = new Map<string, THREE.Object3D>();
   cloned.traverse((obj) => {
+    if (STANDARD_STEER_PIVOT_NAMES.has(obj.name)) {
+      standardSteerPivots.push(obj);
+      byName.set(obj.name, obj);
+    }
+    if (STANDARD_WHEEL_PIVOT_NAMES.has(obj.name)) {
+      standardWheelPivots.push(obj);
+      byName.set(obj.name, obj);
+    }
+    if (obj.name === 'Aero_Spoiler_Stock') {
+      stockSpoilers.push(obj);
+    }
+
     if ((obj as THREE.Mesh).isMesh) {
       const m = obj as THREE.Mesh;
       m.userData.sharedCustomGeo = true;
-      // Only spin standalone single-corner wheel meshes pivoted at their own hub (never merged 4-wheel meshes)
-      if (/wheel|tire|rim|tyre/i.test(m.name) && m.geometry) {
+      // Fallback heuristic for custom user-uploaded GLBs that do not have standardized wheel pivots
+      if (/wheel|tire|rim|tyre/i.test(m.name) && m.geometry && !STANDARD_WHEEL_PIVOT_NAMES.has(m.parent?.name ?? '')) {
         if (!m.geometry.boundingBox) m.geometry.computeBoundingBox();
         const bb = m.geometry.boundingBox;
         if (bb) {
@@ -284,20 +343,91 @@ export function attachGlbToCarRig(rig: CarRig, proto: THREE.Group, modelKey: str
             _wheelLocalSize.z * Math.abs(m.matrixWorld.elements[10]),
           );
           if (worldOffsetXZ > 0.45 && maxWorldDim < 1.0 && _wheelLocalCenter.length() < 0.15) {
-            glbWheels.push(m);
+            fallbackGlbWheels.push(m);
           }
         }
       }
     }
   });
 
+  // Build structured 4-corner wheel rigs for real Ackermann steering, differential spin & suspension travel
+  const glbWheelCorners: WheelCornerRig[] = [];
+  const cornerDefs: Array<{
+    id: 'FL' | 'FR' | 'RL' | 'RR';
+    isFront: boolean;
+    isLeft: boolean;
+    steerName: string | null;
+    wheelName: string;
+  }> = [
+    { id: 'FL', isFront: true, isLeft: true, steerName: 'Front_Left_Steering_Pivot', wheelName: 'Front_Left_Wheel' },
+    { id: 'FR', isFront: true, isLeft: false, steerName: 'Front_Right_Steering_Pivot', wheelName: 'Front_Right_Wheel' },
+    { id: 'RL', isFront: false, isLeft: true, steerName: null, wheelName: 'Rear_Left_Wheel' },
+    { id: 'RR', isFront: false, isLeft: false, steerName: null, wheelName: 'Rear_Right_Wheel' },
+  ];
+  for (const def of cornerDefs) {
+    const spinNode = byName.get(def.wheelName);
+    if (!spinNode) continue;
+    const steerPivot = def.steerName ? (byName.get(def.steerName) ?? null) : null;
+    const suspensionNode = steerPivot ?? spinNode;
+    glbWheelCorners.push({
+      id: def.id,
+      isFront: def.isFront,
+      isLeft: def.isLeft,
+      steerPivot,
+      suspensionNode,
+      spinNode,
+      baseY: suspensionNode.position.y,
+      visualSpin: 0,
+      currentSteer: 0,
+      currentLift: 0,
+    });
+  }
+  if (glbWheelCorners.length === 0 && fallbackGlbWheels.length > 0) {
+    for (const m of fallbackGlbWheels) {
+      const worldPos = m.getWorldPosition(_wheelWorldCenter);
+      const isFront = worldPos.z >= 0;
+      const isLeft = worldPos.x >= 0;
+      glbWheelCorners.push({
+        id: isFront ? (isLeft ? 'FL' : 'FR') : isLeft ? 'RL' : 'RR',
+        isFront,
+        isLeft,
+        steerPivot: null,
+        suspensionNode: m,
+        spinNode: m,
+        baseY: m.position.y,
+        visualSpin: 0,
+        currentSteer: 0,
+        currentLift: 0,
+      });
+    }
+  }
+
+  // Tag all wheel subtree meshes so LOD1 never culls wheels or custom rims
+  for (const corner of glbWheelCorners) {
+    corner.suspensionNode.traverse((child) => {
+      child.userData.isWheelSubtree = true;
+    });
+  }
+
   rig.glbHolder.add(cloned);
   rig.glbHolder.visible = true;
   rig.fallbackGroup.visible = false;
+  rig.glbRoot = cloned;
   rig.attachedModelKey = modelKey;
+  rig.lastConfigKey = null;
   rig.currentLod = 0;
-  rig.frontWheelPivots = [];
-  rig.wheelMeshes = glbWheels;
+  rig.frontWheelPivots = standardSteerPivots;
+  rig.wheelMeshes = standardWheelPivots.length > 0 ? standardWheelPivots : fallbackGlbWheels;
+  rig.wheelCorners = glbWheelCorners;
+  rig.stockSpoilerNodes = stockSpoilers;
+
+  if (config) {
+    applyVehicleCustomization(rig, config);
+  }
+}
+
+export function updateCarRigCustomization(rig: CarRig, config: VehicleConfig): void {
+  applyVehicleCustomization(rig, config);
 }
 
 export function applyCarRigLod(rig: CarRig, lod: 0 | 1 | 2, castShadow: boolean): void {
@@ -327,14 +457,15 @@ export function applyCarRigLod(rig: CarRig, lod: 0 | 1 | 2, castShadow: boolean)
         m.castShadow = false;
         return;
       }
+      const isWheel = Boolean(m.userData.isWheelSubtree);
       const radius = typeof m.userData.boundRadius === 'number' ? m.userData.boundRadius : 1.0;
       if (lod === 1) {
-        // Hide small bolts/calipers/mirrors at medium distance to cut opponent draw calls
-        m.visible = radius >= 0.28;
+        // Keep all wheel & rim meshes visible at medium distance while hiding tiny non-wheel bolts/mirrors
+        m.visible = isWheel || radius >= 0.28;
         m.castShadow = false;
       } else {
         m.visible = true;
-        m.castShadow = castShadow && radius >= 0.22;
+        m.castShadow = castShadow && (isWheel || radius >= 0.22);
       }
     }
   });
@@ -391,11 +522,14 @@ export function buildCarRig(config: VehicleConfig): CarRig {
   const bodyGroup = new THREE.Group();
   const fallbackGroup = new THREE.Group();
   const glbHolder = new THREE.Group();
+  const customPartsGroup = new THREE.Group();
+  customPartsGroup.name = 'Custom_Parts_Group';
   glbHolder.visible = false;
 
   root.add(bodyGroup);
   bodyGroup.add(fallbackGroup);
   bodyGroup.add(glbHolder);
+  bodyGroup.add(customPartsGroup);
 
   if (!sharedShadowTex) {
     sharedShadowTex = createContactShadowTexture();
@@ -653,12 +787,13 @@ export function buildCarRig(config: VehicleConfig): CarRig {
 
   const fallbackFrontWheelPivots: THREE.Group[] = [];
   const fallbackWheelMeshes: THREE.Object3D[] = [];
+  const fallbackWheelCorners: WheelCornerRig[] = [];
   const wheelX = hullWidth * 0.5 + 0.04;
-  const wheelPositions: Array<{ x: number; z: number; front: boolean }> = [
-    { x: -wheelX, z: 1.38, front: true },
-    { x: wheelX, z: 1.38, front: true },
-    { x: -wheelX, z: -1.35, front: false },
-    { x: wheelX, z: -1.35, front: false },
+  const wheelPositions: Array<{ id: 'FL' | 'FR' | 'RL' | 'RR'; x: number; z: number; front: boolean; left: boolean }> = [
+    { id: 'FR', x: -wheelX, z: 1.38, front: true, left: false },
+    { id: 'FL', x: wheelX, z: 1.38, front: true, left: true },
+    { id: 'RR', x: -wheelX, z: -1.35, front: false, left: false },
+    { id: 'RL', x: wheelX, z: -1.35, front: false, left: true },
   ];
 
   for (const wp of wheelPositions) {
@@ -670,9 +805,33 @@ export function buildCarRig(config: VehicleConfig): CarRig {
       pivot.add(wheel);
       fallbackGroup.add(pivot);
       fallbackFrontWheelPivots.push(pivot);
+      fallbackWheelCorners.push({
+        id: wp.id,
+        isFront: true,
+        isLeft: wp.left,
+        steerPivot: pivot,
+        suspensionNode: pivot,
+        spinNode: wheel,
+        baseY: 0.37,
+        visualSpin: 0,
+        currentSteer: 0,
+        currentLift: 0,
+      });
     } else {
       wheel.position.set(wp.x, 0.37, wp.z);
       fallbackGroup.add(wheel);
+      fallbackWheelCorners.push({
+        id: wp.id,
+        isFront: false,
+        isLeft: wp.left,
+        steerPivot: null,
+        suspensionNode: wheel,
+        spinNode: wheel,
+        baseY: 0.37,
+        visualSpin: 0,
+        currentSteer: 0,
+        currentLift: 0,
+      });
     }
   }
 
@@ -689,20 +848,23 @@ export function buildCarRig(config: VehicleConfig): CarRig {
   shadowDisc.position.y = 0.035;
   root.add(shadowDisc);
 
-  const dispose = () => {
-    disposeGroupMeshes(root);
-  };
-
-  return {
+  const rig: CarRig = {
     root,
     bodyGroup,
     fallbackGroup,
     glbHolder,
+    customPartsGroup,
+    glbRoot: null,
     attachedModelKey: null,
+    lastConfigKey: null,
     frontWheelPivots: fallbackFrontWheelPivots,
     fallbackFrontWheelPivots,
     wheelMeshes: fallbackWheelMeshes,
     fallbackWheelMeshes,
+    wheelCorners: fallbackWheelCorners,
+    fallbackWheelCorners,
+    wheelOverlayGroups: [],
+    stockSpoilerNodes: [],
     bodyMaterials: [bodyMat],
     accentMaterials: [accentMat],
     headlightMaterial: headlightMat,
@@ -710,8 +872,13 @@ export function buildCarRig(config: VehicleConfig): CarRig {
     shadowDisc,
     currentLod: 0,
     currentCastShadow: true,
-    dispose,
+    dispose: () => {
+      disposeVehicleCustomization(rig);
+      disposeGroupMeshes(root);
+    },
   };
+
+  return rig;
 }
 
 export function setCarHitFlash(rig: CarRig, active: boolean): void {

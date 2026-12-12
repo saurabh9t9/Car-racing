@@ -1,8 +1,8 @@
 import crypto from 'crypto';
-import fs from 'fs';
 import fsp from 'fs/promises';
 import path from 'path';
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { collectFilesByExtensions } from './fsUtils';
 import { getSupabaseAdmin, getSupabaseUrl } from './supabase';
 import {
   GAME_MODELS_BUCKET,
@@ -39,30 +39,10 @@ export interface RemoteManifestEntry {
 
 export type RemoteModelsManifest = Record<string, RemoteManifestEntry>;
 
-async function collectModelFiles(dir: string): Promise<string[]> {
-  let entries: fs.Dirent[];
-  try {
-    entries = await fsp.readdir(dir, { withFileTypes: true });
-  } catch {
-    return [];
-  }
-  const results: string[] = [];
-  for (const entry of entries) {
-    const fullPath = path.join(dir, entry.name);
-    if (entry.isDirectory()) {
-      results.push(...(await collectModelFiles(fullPath)));
-    } else if (entry.isFile()) {
-      const ext = path.extname(entry.name).toLowerCase();
-      if (ALLOWED_EXTENSIONS.has(ext)) {
-        results.push(fullPath);
-      }
-    }
-  }
-  return results;
-}
+const ALLOWED_EXTENSION_SET = new Set(ALLOWED_EXTENSIONS.keys());
 
 export async function scanLocalModelAssets(modelsRoot = MODELS_ROOT): Promise<LocalModelAssetFile[]> {
-  const fullPaths = await collectModelFiles(modelsRoot);
+  const fullPaths = await collectFilesByExtensions(modelsRoot, ALLOWED_EXTENSION_SET);
   const assets: LocalModelAssetFile[] = [];
 
   for (const fullPath of fullPaths.sort()) {

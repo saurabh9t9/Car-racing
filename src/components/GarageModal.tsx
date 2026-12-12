@@ -5,6 +5,7 @@ import Check from 'lucide-react/dist/esm/icons/check.js';
 import ChevronLeft from 'lucide-react/dist/esm/icons/chevron-left.js';
 import ChevronRight from 'lucide-react/dist/esm/icons/chevron-right.js';
 import Loader2 from 'lucide-react/dist/esm/icons/loader-2.js';
+import Paintbrush from 'lucide-react/dist/esm/icons/paintbrush.js';
 import RotateCcw from 'lucide-react/dist/esm/icons/rotate-ccw.js';
 import SlidersHorizontal from 'lucide-react/dist/esm/icons/sliders-horizontal.js';
 import {
@@ -22,7 +23,21 @@ import {
   STAT_BUDGET,
   type CarTier,
 } from '../shared/physics';
-import type { VehicleConfig, VehicleStats } from '../shared/types';
+import { getVehicleMetadata } from '../shared/vehicleMetadata';
+import type {
+  BodyKitId,
+  DecalPatternId,
+  PaintFinish,
+  TaillightTintId,
+  TireStyleId,
+  VehicleConfig,
+  VehicleStats,
+  WheelId,
+  WingId,
+} from '../shared/types';
+
+export type GarageCameraFocus = 'overview' | 'wheels' | 'rear' | 'front';
+type CustomizeTab = 'paint' | 'wheels' | 'spoilers' | 'bodykits' | 'decals' | 'lighting';
 
 interface GarageModalProps {
   car: VehicleConfig;
@@ -32,6 +47,7 @@ interface GarageModalProps {
   onChangeName: (name: string) => void;
   onChangeCar: (car: VehicleConfig) => void;
   onStatsBoundsChange?: (rightPx: number) => void;
+  onCameraFocus?: (focus: GarageCameraFocus) => void;
   onClose: () => void;
 }
 
@@ -52,15 +68,172 @@ const STAT_META: Array<{ key: keyof VehicleStats; label: string }> = [
   { key: 'ram', label: 'Ram Impact' },
 ];
 
+const CUSTOMIZE_TABS: Array<{ id: CustomizeTab; label: string; focus: GarageCameraFocus }> = [
+  { id: 'paint', label: 'Paint', focus: 'overview' },
+  { id: 'wheels', label: 'Wheels', focus: 'wheels' },
+  { id: 'spoilers', label: 'Spoilers', focus: 'rear' },
+  { id: 'bodykits', label: 'Body Kits', focus: 'front' },
+  { id: 'decals', label: 'Decals', focus: 'overview' },
+  { id: 'lighting', label: 'Lighting', focus: 'front' },
+];
+
+const PAINT_SWATCHES = [
+  '#dc2626', '#f97316', '#facc15', '#22c55e', '#06b6d4', '#2563eb',
+  '#7c3aed', '#ec4899', '#f8fafc', '#94a3b8', '#334155', '#0f172a',
+];
+
+const RIM_SWATCHES = ['#e2e8f0', '#94a3b8', '#1e293b', '#09090b', '#d4af37', '#b45309', '#f97316', '#dc2626'];
+const CALIPER_SWATCHES = ['#ef4444', '#facc15', '#f97316', '#22c55e', '#38bdf8', '#e2e8f0', '#0f172a'];
+const HEADLIGHT_SWATCHES = ['#f8fafc', '#e0f2fe', '#fef08a', '#fb923c', '#38bdf8'];
+const UNDERGLOW_SWATCHES = ['#38bdf8', '#f97316', '#ef4444', '#22c55e', '#a855f7', '#facc15', '#f8fafc'];
+
+const FINISH_OPTIONS: Array<{ id: PaintFinish; label: string }> = [
+  { id: 'metallic', label: 'Metallic' },
+  { id: 'gloss', label: 'Gloss' },
+  { id: 'matte', label: 'Matte' },
+  { id: 'satin', label: 'Satin' },
+  { id: 'pearl', label: 'Pearl' },
+  { id: 'chrome', label: 'Chrome' },
+];
+
+const WHEEL_OPTIONS: Array<{ id: WheelId; label: string }> = [
+  { id: 'stock', label: 'Stock' },
+  { id: 'alloy_5', label: '5-Spoke' },
+  { id: 'split_6', label: 'Split 6' },
+  { id: 'mesh_10', label: 'Mesh 10' },
+  { id: 'turbine', label: 'Turbine' },
+  { id: 'deep_dish', label: 'Deep Dish' },
+  { id: 'aero_disc', label: 'Aero Disc' },
+  { id: 'centerlock', label: 'Centerlock' },
+];
+
+const TIRE_OPTIONS: Array<{ id: TireStyleId; label: string }> = [
+  { id: 'street', label: 'Street' },
+  { id: 'semi_slick', label: 'Semi-Slick' },
+  { id: 'racing_slick', label: 'Slick' },
+  { id: 'yellow_letter', label: 'Yellow Ring' },
+  { id: 'whitewall', label: 'Whitewall' },
+];
+
+const SPOILER_OPTIONS: Array<{ id: WingId; label: string }> = [
+  { id: 'stock', label: 'Stock' },
+  { id: 'none', label: 'Wingless' },
+  { id: 'ducktail', label: 'Ducktail' },
+  { id: 'gt_wing', label: 'GT Wing' },
+  { id: 'swan_neck', label: 'Swan Neck' },
+  { id: 'carbon_blade', label: 'Carbon Blade' },
+  { id: 'twin_fin', label: 'Twin Fin' },
+];
+
+const BODYKIT_OPTIONS: Array<{ id: BodyKitId; label: string }> = [
+  { id: 'stock', label: 'Stock' },
+  { id: 'street_splitter', label: 'Street Lip' },
+  { id: 'gt_aero', label: 'GT Aero' },
+  { id: 'widebody', label: 'Widebody' },
+  { id: 'track_diffuser', label: 'Track Diffuser' },
+];
+
+const DECAL_OPTIONS: Array<{ id: DecalPatternId; label: string }> = [
+  { id: 'none', label: 'Clean' },
+  { id: 'center_stripe', label: 'Center Stripe' },
+  { id: 'dual_stripe', label: 'Dual Stripe' },
+  { id: 'side_flash', label: 'Side Flash' },
+  { id: 'rally_blocks', label: 'Rally Checks' },
+  { id: 'number_roundel', label: 'Race Number' },
+  { id: 'sunset_fade', label: 'Fade Stripe' },
+];
+
+const TAILLIGHT_OPTIONS: Array<{ id: TaillightTintId; label: string }> = [
+  { id: 'stock', label: 'Factory Red' },
+  { id: 'smoked', label: 'Smoked' },
+  { id: 'clear', label: 'Clear Lens' },
+];
+
 function buildModelConfig(baseCar: VehicleConfig, spec: CarModelSpec): VehicleConfig {
+  const meta = getVehicleMetadata(spec.id);
   return {
     ...baseCar,
     modelId: spec.id,
     chassis: spec.chassis,
     primaryColor: spec.primaryColor,
+    secondaryColor: '#1e293b',
     accentColor: spec.accentColor,
+    wing: meta.capabilities.spoilers ? (baseCar.wing === 'gt_wing' ? 'stock' : baseCar.wing) : 'stock',
+    bodyKit: meta.capabilities.bodyKits ? (baseCar.bodyKit ?? 'stock') : 'stock',
   };
 }
+
+function resetAppearanceToFactory(baseCar: VehicleConfig, spec: CarModelSpec): VehicleConfig {
+  return {
+    ...baseCar,
+    modelId: spec.id,
+    chassis: spec.chassis,
+    primaryColor: spec.primaryColor,
+    secondaryColor: '#1e293b',
+    accentColor: spec.accentColor,
+    finish: 'metallic',
+    wheels: 'stock',
+    rimColor: '#cbd5e1',
+    caliperColor: '#ef4444',
+    tireStyle: 'street',
+    wing: 'stock',
+    bodyKit: 'stock',
+    decalPattern: 'none',
+    decalColor: '#f8fafc',
+    racingNumber: '7',
+    headlightColor: '#f8fafc',
+    taillightTint: 'stock',
+    underglowEnabled: false,
+    underglowColor: '#38bdf8',
+  };
+}
+
+const SwatchRow: React.FC<{
+  label: string;
+  colors: string[];
+  value: string;
+  onChange: (hex: string) => void;
+}> = ({ label, colors, value, onChange }) => (
+  <div className="space-y-1">
+    <div className="flex items-center justify-between text-[9.5px] [@media(max-height:540px)]:text-[8.5px] font-semibold uppercase tracking-wider text-stone-300">
+      <span>{label}</span>
+      <span className="font-mono-num text-stone-400 uppercase">{value}</span>
+    </div>
+    <div className="flex flex-wrap items-center gap-1">
+      {colors.map((hex) => {
+        const active = value.toLowerCase() === hex.toLowerCase();
+        return (
+          <button
+            key={hex}
+            type="button"
+            aria-label={`${label} ${hex}`}
+            aria-pressed={active}
+            onClick={() => onChange(hex)}
+            className={`w-5 h-5 [@media(max-height:540px)]:w-4 [@media(max-height:540px)]:h-4 rounded-xs transition-transform cursor-pointer active:scale-90 ${
+              active ? 'ring-2 ring-orange-400 scale-110' : 'ring-1 ring-white/20 hover:ring-white/60'
+            }`}
+            style={{ backgroundColor: hex }}
+          />
+        );
+      })}
+      <label className="w-5 h-5 [@media(max-height:540px)]:w-4 [@media(max-height:540px)]:h-4 rounded-xs ring-1 ring-white/30 overflow-hidden cursor-pointer relative shrink-0" title={`Custom ${label}`}>
+        <input
+          type="color"
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          aria-label={`Custom ${label}`}
+          className="absolute -inset-2 w-10 h-10 cursor-pointer opacity-0"
+        />
+        <span
+          className="block w-full h-full"
+          style={{
+            background: 'conic-gradient(#ef4444, #facc15, #22c55e, #38bdf8, #a855f7, #ef4444)',
+          }}
+        />
+      </label>
+    </div>
+  </div>
+);
 
 export const GarageModal: React.FC<GarageModalProps> = ({
   car,
@@ -70,10 +243,12 @@ export const GarageModal: React.FC<GarageModalProps> = ({
   onChangeName,
   onChangeCar,
   onStatsBoundsChange,
+  onCameraFocus,
   onClose,
 }) => {
   const [category, setCategory] = useState<GarageCategoryFilter>('All');
-  const [cardPage, setCardPage] = useState<'specs' | 'tune'>('specs');
+  const [cardPage, setCardPage] = useState<'specs' | 'customize' | 'tune'>('specs');
+  const [customizeTab, setCustomizeTab] = useState<CustomizeTab>('paint');
   const carouselRef = useRef<HTMLDivElement | null>(null);
   const categoryBarRef = useRef<HTMLDivElement | null>(null);
   const leftDetailsRef = useRef<HTMLDivElement | null>(null);
@@ -98,10 +273,12 @@ export const GarageModal: React.FC<GarageModalProps> = ({
       window.removeEventListener('resize', report);
       onStatsBoundsChangeRef.current?.(0);
     };
-  }, []);
+  }, [cardPage]);
 
   const activeModelId = car.modelId ?? DEFAULT_MODEL_ID;
   const activeSpec = getCarModelSpec(activeModelId) ?? CAR_MODELS[0];
+  const activeMeta = getVehicleMetadata(activeSpec.id);
+  const caps = activeMeta.capabilities;
 
   const summariesById = useMemo(() => {
     const map: Record<string, ReturnType<typeof getCarPerformanceSummary>> = {};
@@ -134,6 +311,12 @@ export const GarageModal: React.FC<GarageModalProps> = ({
     if (nextList.length > 0 && !nextList.some((m) => m.id === activeSpec.id)) {
       selectModel(nextList[0]);
     }
+  };
+
+  const handleSelectCustomizeTab = (tab: CustomizeTab) => {
+    setCustomizeTab(tab);
+    const found = CUSTOMIZE_TABS.find((t) => t.id === tab);
+    if (found) onCameraFocus?.(found.focus);
   };
 
   useEffect(() => {
@@ -202,6 +385,10 @@ export const GarageModal: React.FC<GarageModalProps> = ({
     onChangeCar({ ...car, stats: { ...car.stats, [key]: clamped } });
   };
 
+  const patchCar = (patch: Partial<VehicleConfig>) => {
+    onChangeCar({ ...car, ...patch });
+  };
+
   const nudgeCarousel = (dir: -1 | 1) => {
     if (filteredModels.length === 0) return;
     if (activeFilteredIndex < 0) {
@@ -221,10 +408,10 @@ export const GarageModal: React.FC<GarageModalProps> = ({
     >
       {/* Subtle left-edge readability scrim behind all left-side details */}
       <div
-        className="fixed inset-y-0 left-0 w-[clamp(220px,36vw,420px)] max-w-lg pointer-events-none -z-10"
+        className="fixed inset-y-0 left-0 w-[clamp(240px,40vw,460px)] max-w-xl pointer-events-none -z-10"
         style={{
           background:
-            'linear-gradient(90deg, rgba(12,9,8,0.88) 0%, rgba(12,9,8,0.52) 62%, rgba(12,9,8,0) 100%)',
+            'linear-gradient(90deg, rgba(12,9,8,0.90) 0%, rgba(12,9,8,0.58) 64%, rgba(12,9,8,0) 100%)',
         }}
       />
 
@@ -263,15 +450,19 @@ export const GarageModal: React.FC<GarageModalProps> = ({
         </div>
       </div>
 
-      {/* Middle Hero Stage: Always Vertically Stacked Car Info (Top) + Car Stats & Tune Setup (Bottom) */}
+      {/* Middle Hero Stage: Left Info / 6-Category Customization / Tune Setup Panel */}
       <div className="flex-1 min-h-0 flex items-start pt-1.5 [@media(min-aspect-ratio:105/100)]:items-center [@media(min-aspect-ratio:105/100)]:pt-0 justify-start py-1 sm:py-2 [@media(max-height:540px)]:py-0">
         <div
           ref={leftDetailsRef}
           data-testid="garage-left-details"
-          className="pointer-events-auto flex flex-col items-stretch w-[min(100%,clamp(196px,56vw,256px))] min-[560px]:[@media(min-aspect-ratio:105/100)]:w-[clamp(212px,22vw,292px)] [@media(max-height:540px)]:w-[clamp(182px,27vw,224px)] gap-[clamp(0.45rem,1.5vh,0.9rem)] [@media(max-height:540px)]:gap-0.5 max-h-full overflow-y-auto no-scrollbar"
+          className={`pointer-events-auto flex flex-col items-stretch ${
+            cardPage === 'customize'
+              ? 'w-[min(100%,clamp(236px,72vw,316px))] min-[560px]:[@media(min-aspect-ratio:105/100)]:w-[clamp(250px,27vw,328px)] [@media(max-height:540px)]:w-[clamp(220px,33vw,272px)]'
+              : 'w-[min(100%,clamp(196px,56vw,264px))] min-[560px]:[@media(min-aspect-ratio:105/100)]:w-[clamp(224px,23vw,296px)] [@media(max-height:540px)]:w-[clamp(192px,28vw,234px)]'
+          } gap-[clamp(0.4rem,1.3vh,0.8rem)] [@media(max-height:540px)]:gap-0.5 max-h-full overflow-y-auto no-scrollbar`}
         >
-          {/* Top Block: Brand, Model, PR Pill, Core Spec Table */}
-          <div className="w-full min-w-0 space-y-[clamp(0.3rem,1vh,0.6rem)] [@media(max-height:540px)]:space-y-0.5">
+          {/* Top Block: Brand, Model, PR, Mode Switcher */}
+          <div className="w-full min-w-0 space-y-1 [@media(max-height:540px)]:space-y-0.5">
             <div className="space-y-0.5 [@media(max-height:540px)]:space-y-0">
               <div className="text-[clamp(8.5px,0.8vw,10.5px)] [@media(max-height:540px)]:text-[7.5px] font-display font-bold tracking-widest uppercase text-orange-300/80 leading-none">
                 {activeSpec.brand}
@@ -286,27 +477,90 @@ export const GarageModal: React.FC<GarageModalProps> = ({
               </div>
             </div>
 
-            <dl className="pt-0.5 [@media(max-height:540px)]:pt-0 grid grid-cols-[max-content_minmax(0,1fr)] gap-x-2.5 gap-y-1 [@media(max-height:540px)]:gap-x-1.5 [@media(max-height:540px)]:gap-y-0 text-[clamp(10px,0.9vw,12px)] [@media(max-height:540px)]:text-[8.5px] leading-tight items-baseline">
-              <dt className="text-right text-stone-400">Class</dt>
-              <dd className="font-semibold text-stone-100 truncate">{activeSpec.category}</dd>
-
-              <dt className="text-right text-stone-400">Drivetrain</dt>
-              <dd className="font-semibold text-stone-100 truncate">{activeSpec.drivetrain}</dd>
-
-              <dt className="text-right text-stone-400">Max Power</dt>
-              <dd className="font-semibold text-stone-100 truncate">{activeSpec.power}</dd>
-
-              <dt className="text-right text-stone-400">Weight</dt>
-              <dd className="font-semibold text-stone-100 truncate">
-                {activeSpec.weightKg.toLocaleString()} kg
-              </dd>
-            </dl>
+            {/* 3-Way Segmented Mode Switcher: Specs | Customize | Tune */}
+            <div
+              role="tablist"
+              aria-label="Garage panel mode"
+              className="grid grid-cols-3 gap-1 p-0.5 rounded-sm bg-[#16110e]/92 border border-orange-200/15"
+            >
+              <button
+                type="button"
+                role="tab"
+                data-testid="garage-mode-specs"
+                aria-selected={cardPage === 'specs'}
+                onClick={() => {
+                  setCardPage('specs');
+                  onCameraFocus?.('overview');
+                }}
+                className={`flex items-center justify-center gap-1 py-1 [@media(max-height:540px)]:py-0.5 rounded-xs text-[10px] [@media(max-height:540px)]:text-[8.5px] font-display font-bold uppercase tracking-wider cursor-pointer transition-colors whitespace-nowrap ${
+                  cardPage === 'specs'
+                    ? 'glass-btn-primary text-stone-950'
+                    : 'text-stone-300 hover:text-white'
+                }`}
+              >
+                <BarChart3 className="w-3 h-3 shrink-0" />
+                <span>Specs</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                data-testid="garage-mode-customize"
+                aria-selected={cardPage === 'customize'}
+                onClick={() => {
+                  setCardPage('customize');
+                  const found = CUSTOMIZE_TABS.find((t) => t.id === customizeTab);
+                  onCameraFocus?.(found?.focus ?? 'overview');
+                }}
+                className={`flex items-center justify-center gap-1 py-1 [@media(max-height:540px)]:py-0.5 rounded-xs text-[10px] [@media(max-height:540px)]:text-[8.5px] font-display font-bold uppercase tracking-wider cursor-pointer transition-colors whitespace-nowrap ${
+                  cardPage === 'customize'
+                    ? 'glass-btn-primary text-stone-950'
+                    : 'text-stone-300 hover:text-white'
+                }`}
+              >
+                <Paintbrush className="w-3 h-3 shrink-0" />
+                <span>Custom</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                data-testid="garage-mode-tune"
+                aria-selected={cardPage === 'tune'}
+                onClick={() => {
+                  setCardPage('tune');
+                  onCameraFocus?.('overview');
+                }}
+                className={`flex items-center justify-center gap-1 py-1 [@media(max-height:540px)]:py-0.5 rounded-xs text-[10px] [@media(max-height:540px)]:text-[8.5px] font-display font-bold uppercase tracking-wider cursor-pointer transition-colors whitespace-nowrap ${
+                  cardPage === 'tune'
+                    ? 'glass-btn-primary text-stone-950'
+                    : 'text-stone-300 hover:text-white'
+                }`}
+              >
+                <SlidersHorizontal className="w-3 h-3 shrink-0" />
+                <span>Tune</span>
+              </button>
+            </div>
           </div>
 
-          {/* Bottom Block: Tier Strip, Handling Bar, Top Spd / 0-100, Tune Setup Toggle */}
-          <div className="w-full min-w-0 pt-[clamp(0.45rem,1.5vh,0.85rem)] [@media(max-height:540px)]:pt-0.5 border-t border-orange-200/15 space-y-[clamp(0.4rem,1.2vh,0.7rem)] [@media(max-height:540px)]:space-y-0.5">
-            {cardPage === 'specs' ? (
-              <div className="space-y-[clamp(0.4rem,1.2vh,0.7rem)] [@media(max-height:540px)]:space-y-0.5">
+          {/* Panel Body */}
+          <div className="w-full min-w-0 pt-1.5 [@media(max-height:540px)]:pt-1 border-t border-orange-200/15">
+            {cardPage === 'specs' && (
+              <div className="space-y-[clamp(0.4rem,1.2vh,0.7rem)] [@media(max-height:540px)]:space-y-1">
+                <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-2.5 gap-y-1 [@media(max-height:540px)]:gap-x-1.5 [@media(max-height:540px)]:gap-y-0 text-[clamp(10px,0.9vw,12px)] [@media(max-height:540px)]:text-[8.5px] leading-tight items-baseline">
+                  <dt className="text-right text-stone-400">Class</dt>
+                  <dd className="font-semibold text-stone-100 truncate">{activeSpec.category}</dd>
+
+                  <dt className="text-right text-stone-400">Drivetrain</dt>
+                  <dd className="font-semibold text-stone-100 truncate">{activeSpec.drivetrain}</dd>
+
+                  <dt className="text-right text-stone-400">Max Power</dt>
+                  <dd className="font-semibold text-stone-100 truncate">{activeSpec.power}</dd>
+
+                  <dt className="text-right text-stone-400">Weight</dt>
+                  <dd className="font-semibold text-stone-100 truncate">
+                    {activeSpec.weightKg.toLocaleString()} kg
+                  </dd>
+                </dl>
+
                 {/* Performance Tier Strip */}
                 <div className="grid grid-cols-5 gap-1">
                   {TIER_ORDER.map((tier) => {
@@ -348,7 +602,7 @@ export const GarageModal: React.FC<GarageModalProps> = ({
                   </div>
                 </div>
 
-                {/* Side-by-side Boxed Telemetry Metrics */}
+                {/* Side-by-side Telemetry Metrics */}
                 <div className="flex items-center justify-between gap-2 [@media(max-height:540px)]:gap-1 pt-0.5 [@media(max-height:540px)]:pt-0">
                   <div className="flex items-center gap-1 text-[clamp(8.5px,0.82vw,10px)] [@media(max-height:540px)]:text-[8px] font-semibold uppercase tracking-wider text-stone-300 whitespace-nowrap">
                     <span>Top Spd</span>
@@ -364,7 +618,362 @@ export const GarageModal: React.FC<GarageModalProps> = ({
                   </div>
                 </div>
               </div>
-            ) : (
+            )}
+
+            {cardPage === 'customize' && (
+              <div data-testid="garage-customize-panel" className="space-y-2 [@media(max-height:540px)]:space-y-1">
+                {/* 6 Capability-Driven Category Tabs */}
+                <div
+                  role="tablist"
+                  aria-label="Vehicle customization categories"
+                  className="grid grid-cols-3 gap-1"
+                >
+                  {CUSTOMIZE_TABS.map((t) => {
+                    const active = customizeTab === t.id;
+                    const supported =
+                      t.id === 'spoilers'
+                        ? caps.spoilers
+                        : t.id === 'bodykits'
+                          ? caps.bodyKits
+                          : t.id === 'decals'
+                            ? caps.decals
+                            : true;
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        role="tab"
+                        data-testid={`custom-tab-${t.id}`}
+                        aria-selected={active}
+                        onClick={() => handleSelectCustomizeTab(t.id)}
+                        className={`px-1.5 py-1 [@media(max-height:540px)]:py-0.5 rounded-xs text-[9.5px] [@media(max-height:540px)]:text-[8px] font-display font-bold uppercase tracking-wide transition-colors cursor-pointer whitespace-nowrap truncate ${
+                          active
+                            ? 'bg-orange-500/25 border border-orange-400 text-orange-100'
+                            : supported
+                              ? 'bg-[#16110e]/85 border border-white/10 text-stone-300 hover:text-white'
+                              : 'bg-[#16110e]/50 border border-white/5 text-stone-500'
+                        }`}
+                      >
+                        {t.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Active Customization Controls */}
+                <div className="space-y-2 [@media(max-height:540px)]:space-y-1.5 max-h-[34vh] [@media(max-height:540px)]:max-h-[38vh] overflow-y-auto pr-0.5 no-scrollbar">
+                  {customizeTab === 'paint' && (
+                    <>
+                      <SwatchRow
+                        label="Primary Paint"
+                        colors={PAINT_SWATCHES}
+                        value={car.primaryColor}
+                        onChange={(primaryColor) => patchCar({ primaryColor })}
+                      />
+                      {caps.secondaryColor && (
+                        <SwatchRow
+                          label="Secondary Trim"
+                          colors={PAINT_SWATCHES}
+                          value={car.secondaryColor ?? '#1e293b'}
+                          onChange={(secondaryColor) => patchCar({ secondaryColor })}
+                        />
+                      )}
+                      <SwatchRow
+                        label="Accent Color"
+                        colors={PAINT_SWATCHES}
+                        value={car.accentColor}
+                        onChange={(accentColor) => patchCar({ accentColor })}
+                      />
+                      <div className="space-y-1">
+                        <div className="text-[9.5px] [@media(max-height:540px)]:text-[8.5px] font-semibold uppercase tracking-wider text-stone-300">
+                          Paint Finish
+                        </div>
+                        <div className="grid grid-cols-3 gap-1">
+                          {FINISH_OPTIONS.map((f) => (
+                            <button
+                              key={f.id}
+                              type="button"
+                              onClick={() => patchCar({ finish: f.id })}
+                              className={`py-1 px-1.5 rounded-xs text-[9.5px] [@media(max-height:540px)]:text-[8px] font-semibold cursor-pointer transition-colors whitespace-nowrap ${
+                                car.finish === f.id
+                                  ? 'bg-orange-500/25 border border-orange-400 text-orange-100'
+                                  : 'bg-[#16110e]/80 border border-white/10 text-stone-300 hover:text-white'
+                              }`}
+                            >
+                              {f.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </>
+                  )}
+
+                  {customizeTab === 'wheels' && (
+                    <>
+                      <div className="space-y-1">
+                        <div className="text-[9.5px] [@media(max-height:540px)]:text-[8.5px] font-semibold uppercase tracking-wider text-stone-300">
+                          Rim Style
+                        </div>
+                        <div className="grid grid-cols-2 gap-1">
+                          {WHEEL_OPTIONS.map((w) => (
+                            <button
+                              key={w.id}
+                              type="button"
+                              onClick={() => patchCar({ wheels: w.id })}
+                              className={`py-1 px-2 rounded-xs text-[9.5px] [@media(max-height:540px)]:text-[8px] font-semibold cursor-pointer transition-colors whitespace-nowrap text-left ${
+                                car.wheels === w.id
+                                  ? 'bg-orange-500/25 border border-orange-400 text-orange-100'
+                                  : 'bg-[#16110e]/80 border border-white/10 text-stone-300 hover:text-white'
+                              }`}
+                            >
+                              {w.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <SwatchRow
+                        label="Rim Color"
+                        colors={RIM_SWATCHES}
+                        value={car.rimColor ?? '#cbd5e1'}
+                        onChange={(rimColor) => patchCar({ rimColor })}
+                      />
+                      {caps.caliperColor && (
+                        <SwatchRow
+                          label="Brake Calipers"
+                          colors={CALIPER_SWATCHES}
+                          value={car.caliperColor ?? '#ef4444'}
+                          onChange={(caliperColor) => patchCar({ caliperColor })}
+                        />
+                      )}
+                      <div className="space-y-1">
+                        <div className="text-[9.5px] [@media(max-height:540px)]:text-[8.5px] font-semibold uppercase tracking-wider text-stone-300">
+                          Tire Compound Look
+                        </div>
+                        <div className="grid grid-cols-3 gap-1">
+                          {TIRE_OPTIONS.map((t) => (
+                            <button
+                              key={t.id}
+                              type="button"
+                              onClick={() => patchCar({ tireStyle: t.id })}
+                              className={`py-1 px-1 rounded-xs text-[9px] [@media(max-height:540px)]:text-[7.5px] font-semibold cursor-pointer transition-colors whitespace-nowrap truncate ${
+                                (car.tireStyle ?? 'street') === t.id
+                                  ? 'bg-orange-500/25 border border-orange-400 text-orange-100'
+                                  : 'bg-[#16110e]/80 border border-white/10 text-stone-300 hover:text-white'
+                              }`}
+                            >
+                              {t.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </>
+                  )}
+
+                  {customizeTab === 'spoilers' && (
+                    <>
+                      {!caps.spoilers ? (
+                        <p className="text-[10.5px] text-stone-400 leading-relaxed py-1">
+                          This {activeSpec.category} chassis uses fixed factory aero wings that cannot be swapped without clipping.
+                        </p>
+                      ) : (
+                        <div className="space-y-1">
+                          <div className="text-[9.5px] [@media(max-height:540px)]:text-[8.5px] font-semibold uppercase tracking-wider text-stone-300">
+                            Rear Wing &amp; Aero
+                          </div>
+                          <div className="grid grid-cols-2 gap-1">
+                            {SPOILER_OPTIONS.filter((opt) => opt.id !== 'none' || caps.stockSpoilerToggle).map((opt) => (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() => patchCar({ wing: opt.id })}
+                                className={`py-1.5 px-2 rounded-xs text-[10px] [@media(max-height:540px)]:text-[8.5px] font-semibold cursor-pointer transition-colors whitespace-nowrap text-left ${
+                                  car.wing === opt.id
+                                    ? 'bg-orange-500/25 border border-orange-400 text-orange-100'
+                                    : 'bg-[#16110e]/80 border border-white/10 text-stone-300 hover:text-white'
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </>
+                  )}
+
+                  {customizeTab === 'bodykits' && (
+                    <>
+                      {!caps.bodyKits ? (
+                        <p className="text-[10.5px] text-stone-400 leading-relaxed py-1">
+                          Open-wheel Formula bodywork uses bespoke front/rear wing assemblies rather than road-car body kits.
+                        </p>
+                      ) : (
+                        <div className="space-y-1">
+                          <div className="text-[9.5px] [@media(max-height:540px)]:text-[8.5px] font-semibold uppercase tracking-wider text-stone-300">
+                            Splitters, Skirts &amp; Diffuser
+                          </div>
+                          <div className="grid grid-cols-2 gap-1">
+                            {BODYKIT_OPTIONS.map((bk) => (
+                              <button
+                                key={bk.id}
+                                type="button"
+                                onClick={() => patchCar({ bodyKit: bk.id })}
+                                className={`py-1.5 px-2 rounded-xs text-[10px] [@media(max-height:540px)]:text-[8.5px] font-semibold cursor-pointer transition-colors whitespace-nowrap text-left ${
+                                  (car.bodyKit ?? 'stock') === bk.id
+                                    ? 'bg-orange-500/25 border border-orange-400 text-orange-100'
+                                    : 'bg-[#16110e]/80 border border-white/10 text-stone-300 hover:text-white'
+                                }`}
+                              >
+                                {bk.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </>
+                  )}
+
+                  {customizeTab === 'decals' && (
+                    <>
+                      <div className="space-y-1">
+                        <div className="text-[9.5px] [@media(max-height:540px)]:text-[8.5px] font-semibold uppercase tracking-wider text-stone-300">
+                          Livery Pattern
+                        </div>
+                        <div className="grid grid-cols-2 gap-1">
+                          {DECAL_OPTIONS.map((d) => (
+                            <button
+                              key={d.id}
+                              type="button"
+                              onClick={() => patchCar({ decalPattern: d.id })}
+                              className={`py-1 px-2 rounded-xs text-[9.5px] [@media(max-height:540px)]:text-[8px] font-semibold cursor-pointer transition-colors whitespace-nowrap text-left ${
+                                (car.decalPattern ?? 'none') === d.id
+                                  ? 'bg-orange-500/25 border border-orange-400 text-orange-100'
+                                  : 'bg-[#16110e]/80 border border-white/10 text-stone-300 hover:text-white'
+                              }`}
+                            >
+                              {d.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      {(car.decalPattern ?? 'none') !== 'none' && (
+                        <>
+                          <SwatchRow
+                            label="Decal Color"
+                            colors={PAINT_SWATCHES}
+                            value={car.decalColor ?? '#f8fafc'}
+                            onChange={(decalColor) => patchCar({ decalColor })}
+                          />
+                          {car.decalPattern === 'number_roundel' && (
+                            <div className="flex items-center justify-between gap-2 pt-0.5">
+                              <span className="text-[9.5px] uppercase tracking-wider font-semibold text-stone-300">
+                                Race Number
+                              </span>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const cur = Number.parseInt(String(car.racingNumber ?? '7'), 10) || 7;
+                                    patchCar({ racingNumber: String(Math.max(1, cur - 1)) });
+                                  }}
+                                  className="w-6 h-6 rounded-xs bg-[#16110e] border border-white/15 text-stone-200 font-bold cursor-pointer"
+                                >
+                                  -
+                                </button>
+                                <span className="font-mono-num text-xs font-bold text-white w-7 text-center tabular-nums">
+                                  #{car.racingNumber || '7'}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const cur = Number.parseInt(String(car.racingNumber ?? '7'), 10) || 7;
+                                    patchCar({ racingNumber: String(Math.min(99, cur + 1)) });
+                                  }}
+                                  className="w-6 h-6 rounded-xs bg-[#16110e] border border-white/15 text-stone-200 font-bold cursor-pointer"
+                                >
+                                  +
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </>
+                      )}
+                    </>
+                  )}
+
+                  {customizeTab === 'lighting' && (
+                    <>
+                      <SwatchRow
+                        label="Headlight Tint"
+                        colors={HEADLIGHT_SWATCHES}
+                        value={car.headlightColor ?? '#f8fafc'}
+                        onChange={(headlightColor) => patchCar({ headlightColor })}
+                      />
+                      <div className="space-y-1">
+                        <div className="text-[9.5px] [@media(max-height:540px)]:text-[8.5px] font-semibold uppercase tracking-wider text-stone-300">
+                          Taillight Lens
+                        </div>
+                        <div className="grid grid-cols-3 gap-1">
+                          {TAILLIGHT_OPTIONS.map((tl) => (
+                            <button
+                              key={tl.id}
+                              type="button"
+                              onClick={() => patchCar({ taillightTint: tl.id })}
+                              className={`py-1 px-1 rounded-xs text-[9px] [@media(max-height:540px)]:text-[7.5px] font-semibold cursor-pointer transition-colors whitespace-nowrap ${
+                                (car.taillightTint ?? 'stock') === tl.id
+                                  ? 'bg-orange-500/25 border border-orange-400 text-orange-100'
+                                  : 'bg-[#16110e]/80 border border-white/10 text-stone-300 hover:text-white'
+                              }`}
+                            >
+                              {tl.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="flex items-center justify-between pt-0.5">
+                        <span className="text-[9.5px] [@media(max-height:540px)]:text-[8.5px] font-semibold uppercase tracking-wider text-stone-300">
+                          Underglow
+                        </span>
+                        <button
+                          type="button"
+                          data-testid="toggle-underglow"
+                          onClick={() => patchCar({ underglowEnabled: !car.underglowEnabled })}
+                          className={`px-2.5 py-0.5 rounded-xs text-[9.5px] font-display font-bold uppercase tracking-wider cursor-pointer transition-colors ${
+                            car.underglowEnabled
+                              ? 'bg-sky-500/30 border border-sky-400 text-sky-100'
+                              : 'bg-[#16110e]/80 border border-white/15 text-stone-400'
+                          }`}
+                        >
+                          {car.underglowEnabled ? 'On' : 'Off'}
+                        </button>
+                      </div>
+                      {car.underglowEnabled && (
+                        <SwatchRow
+                          label="Underglow Color"
+                          colors={UNDERGLOW_SWATCHES}
+                          value={car.underglowColor ?? '#38bdf8'}
+                          onChange={(underglowColor) => patchCar({ underglowColor })}
+                        />
+                      )}
+                    </>
+                  )}
+                </div>
+
+                {/* Reset Appearance Button */}
+                <div className="flex justify-end pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => onChangeCar(resetAppearanceToFactory(car, activeSpec))}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-xs glass-btn-subtle text-[9.5px] font-semibold uppercase tracking-wider text-stone-200 hover:text-white transition-all cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>Factory Look</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {cardPage === 'tune' && (
               <div className="space-y-2 [@media(max-height:540px)]:space-y-1">
                 <div className="flex items-center justify-between text-[10px] [@media(max-height:540px)]:text-[8.5px] uppercase tracking-wider">
                   <span className="font-semibold text-stone-300">
@@ -412,39 +1021,11 @@ export const GarageModal: React.FC<GarageModalProps> = ({
                 </div>
               </div>
             )}
-
-            {/* Inline Specs <-> Tune Setup Toggle Button */}
-            <button
-              type="button"
-              onClick={() => setCardPage((p) => (p === 'specs' ? 'tune' : 'specs'))}
-              className="w-full flex items-center justify-between px-3 py-1.5 [@media(max-height:540px)]:px-2 [@media(max-height:540px)]:py-0.5 rounded-sm glass-btn-dark text-[10px] [@media(max-height:540px)]:text-[8.5px] font-display font-bold uppercase tracking-wider text-stone-100 transition-all cursor-pointer active:scale-[0.98]"
-            >
-              <span className="inline-flex items-center gap-1.5">
-                {cardPage === 'specs' ? (
-                  <SlidersHorizontal className="w-3 h-3 text-orange-400" />
-                ) : (
-                  <BarChart3 className="w-3 h-3 text-orange-400" />
-                )}
-                <span>{cardPage === 'specs' ? 'Tune Setup' : 'View Specs'}</span>
-              </span>
-              <span className="flex items-center gap-1.5">
-                <span
-                  className={`w-1.5 h-1.5 rounded-full transition-colors ${
-                    cardPage === 'specs' ? 'bg-orange-400' : 'bg-white/25'
-                  }`}
-                />
-                <span
-                  className={`w-1.5 h-1.5 rounded-full transition-colors ${
-                    cardPage === 'tune' ? 'bg-orange-400' : 'bg-white/25'
-                  }`}
-                />
-              </span>
-            </button>
           </div>
         </div>
       </div>
 
-        {/* Bottom Carousel Dock */}
+      {/* Bottom Carousel Dock */}
       <div className="shrink-0 space-y-1.5 sm:space-y-2 [@media(max-height:540px)]:space-y-0.5">
         {/* Company & Class Tabs + Prev/Next Controls */}
         <div className="pointer-events-auto flex items-center justify-between gap-2 sm:gap-3">
@@ -560,7 +1141,6 @@ export const GarageModal: React.FC<GarageModalProps> = ({
                   />
                 )}
 
-                {/* Compact Tier & Brand Metadata */}
                 <div className="absolute top-1.5 left-1.5 [@media(max-height:540px)]:top-1 [@media(max-height:540px)]:left-1 flex items-center gap-1.5 text-[9.5px] [@media(max-height:540px)]:text-[8px] font-display font-bold leading-none drop-shadow">
                   <span className={`px-1 py-0.5 rounded-xs leading-none ${TIER_COLORS[summary.tier]}`}>
                     {summary.tier}
@@ -570,7 +1150,6 @@ export const GarageModal: React.FC<GarageModalProps> = ({
                   </span>
                 </div>
 
-                {/* Bottom Label */}
                 <div className="absolute inset-x-0 bottom-0 px-2 py-1 [@media(max-height:540px)]:px-1.5 [@media(max-height:540px)]:py-0.5 bg-gradient-to-t from-black/92 via-black/65 to-transparent flex items-end justify-between gap-1">
                   <span className="font-display text-[10px] sm:text-[11px] [@media(max-height:540px)]:text-[9.5px] font-bold tracking-wide text-stone-100 truncate">
                     {m.name}

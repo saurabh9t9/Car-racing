@@ -1,4 +1,5 @@
 import type { LocalOBB, WorldOBB } from './types';
+import { clamp } from './math';
 
 export const WORLD_BOUNDARY_RADIUS = 450;
 
@@ -9,9 +10,7 @@ export interface TrackSurfaceMetrics {
   trackExtent: number;
 }
 
-export function clampNum(v: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, v));
-}
+export const clampNum = clamp;
 
 export function getEmbankmentSkirtSpread(elevationY: number): number {
   return 4.5 + Math.max(0, elevationY) * 0.65;

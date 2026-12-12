@@ -16,7 +16,10 @@ export default defineConfig(() => {
       },
     },
     optimizeDeps: {
+      entries: ['index.html', 'src/**/*.{ts,tsx}'],
+      holdUntilCrawlEnd: true,
       include: [
+        'lucide-react',
         'three',
         'three/examples/jsm/controls/OrbitControls.js',
         'three/examples/jsm/controls/TransformControls.js',

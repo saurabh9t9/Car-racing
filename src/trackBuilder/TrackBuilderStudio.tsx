@@ -18,6 +18,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { apiFetch } from '../lib/authApi';
+import { formatLapTime } from '../shared/format';
 import type { PublishedPlacedProp, TrackDefinition, TrackTheme } from '../shared/types';
 import type {
   AppStage,
@@ -139,16 +140,6 @@ function mapBiomeToTrackTheme(env: EnvironmentConfig): TrackTheme {
           ? 'sunset'
           : 'alpine';
   }
-}
-
-function formatLapTime(ms: number): string {
-  const totalSeconds = Math.max(0, ms / 1000);
-  const mins = Math.floor(totalSeconds / 60);
-  const secs = Math.floor(totalSeconds % 60);
-  const hundredths = Math.floor((ms % 1000) / 10);
-  return `${mins}:${secs.toString().padStart(2, '0')}.${hundredths
-    .toString()
-    .padStart(2, '0')}`;
 }
 
 const AUTOSAVE_INTERVAL_MS = 60_000;
@@ -307,7 +298,7 @@ export const TrackBuilderStudio: React.FC<TrackBuilderStudioProps> = ({
   useEffect(() => {
     if (!isAuthenticated) return;
     let cancelled = false;
-    fetch('/api/drafts', { credentials: 'same-origin' })
+    apiFetch('/api/drafts')
       .then((res) => (res.ok ? res.json() : null))
       .then((data: { drafts?: SavedProject[] } | null) => {
         if (cancelled || !data || !Array.isArray(data.drafts)) return;

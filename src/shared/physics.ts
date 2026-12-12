@@ -1,14 +1,28 @@
 import { DEFAULT_MODEL_ID, getCarModelSpec } from './carCatalog';
 import { clampNum } from './propColliders';
-import { projectOntoTrack, sampleTrackAt, sampleTrackSurfaceElevation } from './trackMath';
-import { resolveWeatherHandling } from './weather';
+import { classifyCircuitSurface } from './surfacePhysics';
+import {
+  getTrackSlopePitch,
+  projectOntoTrack,
+  sampleTrackAt,
+  sampleTrackSurfaceElevation,
+} from './trackMath';
+import {
+  applyRecoveryPose,
+  integrateVehicleDynamics,
+  NITRO_MAX,
+} from './vehicleDynamics';
 import type {
+  BodyKitId,
   ChassisId,
   CompiledTrack,
+  DecalPatternId,
   HitEvent,
   PaintFinish,
   RaceInput,
   RacerState,
+  TaillightTintId,
+  TireStyleId,
   VehicleConfig,
   VehicleStats,
   WeatherPreset,
@@ -19,6 +33,8 @@ import type {
 
 export const STAT_BUDGET = 24;
 export const CAR_RADIUS = 1.45;
+export const TRACK_BARRIER_OFFSET = 4.35;
+export const TRACK_BARRIER_INNER_FACE_OFFSET = TRACK_BARRIER_OFFSET - 0.18;
 export const DASH_DURATION = 0.22;
 export const DASH_COOLDOWN = 1.45;
 export const BOOST_DURATION = 1.15;
@@ -57,6 +73,58 @@ export const CHASSIS_MODIFIERS: Record<ChassisId, Partial<VehicleStats>> = {
   wedge: { speed: 2, accel: 1, handling: 0, ram: -1 },
 };
 
+const ALLOWED_WINGS = new Set<WingId>([
+  'none',
+  'stock',
+  'ducktail',
+  'gt_wing',
+  'twin_fin',
+  'swan_neck',
+  'carbon_blade',
+]);
+const ALLOWED_WHEELS = new Set<WheelId>([
+  'stock',
+  'alloy_5',
+  'aero_disc',
+  'deep_dish',
+  'mesh_10',
+  'split_6',
+  'turbine',
+  'centerlock',
+]);
+const ALLOWED_FINISHES = new Set<PaintFinish>([
+  'metallic',
+  'matte',
+  'gloss',
+  'satin',
+  'pearl',
+  'chrome',
+]);
+const ALLOWED_TIRE_STYLES = new Set<TireStyleId>([
+  'street',
+  'semi_slick',
+  'racing_slick',
+  'whitewall',
+  'yellow_letter',
+]);
+const ALLOWED_BODY_KITS = new Set<BodyKitId>([
+  'stock',
+  'street_splitter',
+  'gt_aero',
+  'widebody',
+  'track_diffuser',
+]);
+const ALLOWED_DECALS = new Set<DecalPatternId>([
+  'none',
+  'center_stripe',
+  'dual_stripe',
+  'side_flash',
+  'rally_blocks',
+  'number_roundel',
+  'sunset_fade',
+]);
+const ALLOWED_TAILLIGHT_TINTS = new Set<TaillightTintId>(['stock', 'smoked', 'clear']);
+
 export function sanitizeVehicleConfig(raw: unknown): VehicleConfig | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
   const r = raw as Record<string, unknown>;
@@ -69,16 +137,41 @@ export function sanitizeVehicleConfig(raw: unknown): VehicleConfig | undefined {
       ? r.chassis
       : 'coupe';
   const wing: WingId =
-    r.wing === 'none' || r.wing === 'ducktail' || r.wing === 'gt_wing' || r.wing === 'twin_fin'
-      ? r.wing
+    typeof r.wing === 'string' && ALLOWED_WINGS.has(r.wing as WingId)
+      ? (r.wing as WingId)
       : 'gt_wing';
   const wheels: WheelId =
-    r.wheels === 'alloy_5' || r.wheels === 'aero_disc' || r.wheels === 'deep_dish'
-      ? r.wheels
+    typeof r.wheels === 'string' && ALLOWED_WHEELS.has(r.wheels as WheelId)
+      ? (r.wheels as WheelId)
       : 'alloy_5';
-  const finish: PaintFinish = r.finish === 'matte' ? 'matte' : 'metallic';
+  const finish: PaintFinish =
+    typeof r.finish === 'string' && ALLOWED_FINISHES.has(r.finish as PaintFinish)
+      ? (r.finish as PaintFinish)
+      : 'metallic';
+  const tireStyle: TireStyleId =
+    typeof r.tireStyle === 'string' && ALLOWED_TIRE_STYLES.has(r.tireStyle as TireStyleId)
+      ? (r.tireStyle as TireStyleId)
+      : 'street';
+  const bodyKit: BodyKitId =
+    typeof r.bodyKit === 'string' && ALLOWED_BODY_KITS.has(r.bodyKit as BodyKitId)
+      ? (r.bodyKit as BodyKitId)
+      : 'stock';
+  const decalPattern: DecalPatternId =
+    typeof r.decalPattern === 'string' && ALLOWED_DECALS.has(r.decalPattern as DecalPatternId)
+      ? (r.decalPattern as DecalPatternId)
+      : 'none';
+  const taillightTint: TaillightTintId =
+    typeof r.taillightTint === 'string' &&
+    ALLOWED_TAILLIGHT_TINTS.has(r.taillightTint as TaillightTintId)
+      ? (r.taillightTint as TaillightTintId)
+      : 'stock';
+
   const hexColor = (v: unknown, fb: string) =>
     typeof v === 'string' && /^#[0-9a-fA-F]{6}$/.test(v) ? v : fb;
+  const racingNumber =
+    typeof r.racingNumber === 'string' && /^[0-9]{1,2}$/.test(r.racingNumber.trim())
+      ? r.racingNumber.trim()
+      : '07';
 
   const clampStat = (v: unknown) => {
     const num = Number(v);
@@ -116,8 +209,20 @@ export function sanitizeVehicleConfig(raw: unknown): VehicleConfig | undefined {
     wing,
     wheels,
     primaryColor: hexColor(r.primaryColor, modelSpec?.primaryColor ?? DEFAULT_CAR_CONFIG.primaryColor),
+    secondaryColor: hexColor(r.secondaryColor, '#1e293b'),
     accentColor: hexColor(r.accentColor, modelSpec?.accentColor ?? DEFAULT_CAR_CONFIG.accentColor),
     finish,
+    rimColor: hexColor(r.rimColor, '#d4d8e1'),
+    caliperColor: hexColor(r.caliperColor, '#ef4444'),
+    tireStyle,
+    bodyKit,
+    decalPattern,
+    decalColor: hexColor(r.decalColor, '#f8fafc'),
+    racingNumber,
+    headlightColor: hexColor(r.headlightColor, '#f8fafc'),
+    taillightTint,
+    underglowEnabled: Boolean(r.underglowEnabled),
+    underglowColor: hexColor(r.underglowColor, '#38bdf8'),
     stats,
   };
 }
@@ -216,6 +321,24 @@ export function createGridRacers(
       dashDir: 0,
       stunTimer: 0,
       boostTimer: 0,
+      gear: 1,
+      rpm: 1250,
+      redlineRpm: 8500,
+      nitro: NITRO_MAX,
+      nitroActive: false,
+      surface: 'asphalt',
+      slipAngle: 0,
+      driftFactor: 0,
+      wheelSpin: 0,
+      wheelAngularVel: 0,
+      wheelRadius: 0.35,
+      weightPitch: 0,
+      weightRoll: 0,
+      suspensionHeave: 0,
+      suspensionVelY: 0,
+      yawRate: 0,
+      recoveryCooldown: 0,
+      recoverGhostTimer: 0,
       lap: 1,
       checkpoint: 0,
       trackT: t,
@@ -231,8 +354,9 @@ export function createGridRacers(
 }
 
 /**
- * Advances a single vehicle by dt seconds, updating kinematics, lateral dash,
- * boost pads, road boundaries, and lap/checkpoint state.
+ * Advances a single vehicle by dt seconds using the shared realistic arcade-sim
+ * dynamics model, surface classification (zero artificial off-road speed caps),
+ * boost pads, wider run-off containment, and lap/checkpoint progression.
  */
 export function stepVehicle(
   racer: RacerState,
@@ -242,83 +366,23 @@ export function stepVehicle(
   elapsedMs: number,
   totalLaps: number,
   weather: WeatherPreset = 'sunny',
-): { dashed: boolean; boosted: boolean; lapCompleted: boolean } {
+): { dashed: boolean; boosted: boolean; lapCompleted: boolean; wallImpact: number } {
   const clampedDt = Math.min(Math.max(dt, 0), 0.05);
-  if (clampedDt <= 0) return { dashed: false, boosted: false, lapCompleted: false };
+  if (clampedDt <= 0) return { dashed: false, boosted: false, lapCompleted: false, wallImpact: 0 };
 
   const stats = getEffectiveStats(racer.car);
-  const handling = resolveWeatherHandling(weather);
-  let dashed = false;
   let boosted = false;
   let lapCompleted = false;
-
-  // Cooldowns & timers
-  racer.dashTimer = Math.max(0, racer.dashTimer - clampedDt);
-  racer.dashCooldown = Math.max(0, racer.dashCooldown - clampedDt);
-  racer.stunTimer = Math.max(0, racer.stunTimer - clampedDt);
-  racer.boostTimer = Math.max(0, racer.boostTimer - clampedDt);
-
-  if (racer.dashTimer <= 0) {
-    racer.dashDir = 0;
-  }
-
-  // Trigger lateral ram dash
-  if (input.dash !== 0 && racer.dashCooldown <= 0 && racer.dashTimer <= 0 && !racer.finished) {
-    racer.dashDir = input.dash;
-    racer.dashTimer = DASH_DURATION;
-    racer.dashCooldown = DASH_COOLDOWN;
-    dashed = true;
-
-    const rightX = -Math.cos(racer.heading);
-    const rightZ = Math.sin(racer.heading);
-    const fwdX = Math.sin(racer.heading);
-    const fwdZ = Math.cos(racer.heading);
-
-    // Apply crisp lateral surge + slight forward kick
-    const lateralPulse = 24 + racer.car.stats.ram * 0.9;
-    racer.vx += rightX * input.dash * lateralPulse + fwdX * 5.5;
-    racer.vz += rightZ * input.dash * lateralPulse + fwdZ * 5.5;
-  }
-
-  // Heading & steering
-  const fwdX = Math.sin(racer.heading);
-  const fwdZ = Math.cos(racer.heading);
-  const rightX = -Math.cos(racer.heading);
-  const rightZ = Math.sin(racer.heading);
-
-  const forwardSpeed = racer.vx * fwdX + racer.vz * fwdZ;
-  const lateralSpeed = racer.vx * rightX + racer.vz * rightZ;
-
-  // Steering authority scales with speed (reverse flips steering)
-  const speedFactor = Math.min(1, Math.abs(forwardSpeed) / 10);
-  const stunMult = racer.stunTimer > 0 ? 0.35 : 1.0;
-  const reverseSign = forwardSpeed >= -1 ? 1 : -1;
-  // Note: steer = -1 (left) increases heading (+yaw in right-hand Y-up where +Z is 0 and +X is +PI/2)
-  const targetSteer = input.steer;
-  racer.steerAngle += (targetSteer - racer.steerAngle) * Math.min(1, 14 * clampedDt);
-  racer.heading +=
-    -racer.steerAngle *
-    stats.turnRate *
-    handling.steerMult *
-    speedFactor *
-    reverseSign *
-    stunMult *
-    clampedDt;
-
-  // Recompute basis after yaw
-  const nFwdX = Math.sin(racer.heading);
-  const nFwdZ = Math.cos(racer.heading);
-  const nRightX = -Math.cos(racer.heading);
-  const nRightZ = Math.sin(racer.heading);
+  let wallImpact = 0;
 
   // Track surface & road width check
   const proj = projectOntoTrack(racer.x, racer.z, track, racer.trackT);
   const halfRoad = track.def.roadWidth * 0.5;
   const absLat = Math.abs(proj.lateralOffset);
-  const offRoad = absLat > halfRoad;
+  const onRoad = absLat <= halfRoad + 0.45;
 
   // Boost pad detection
-  if (!offRoad && !racer.finished) {
+  if (onRoad && !racer.finished) {
     for (const padT of track.def.boostPads) {
       const diff = Math.abs(proj.t - padT);
       const wrapDiff = Math.min(diff, 1 - diff);
@@ -331,64 +395,100 @@ export function stepVehicle(
     }
   }
 
-  const boostMult = racer.boostTimer > 0 ? 1.28 : 1.0;
-  const surfaceMaxSpeed =
-    (offRoad ? stats.maxSpeed * 0.68 : stats.maxSpeed * handling.topSpeedMult) * boostMult;
-  const surfaceDrag = (offRoad ? 1.85 : 0.48) * handling.dragMult;
+  const surface = classifyCircuitSurface(
+    onRoad,
+    track.def.theme,
+    weather,
+    track.def.builderEnvironment?.biome,
+  );
+  const slopePitchRad = getTrackSlopePitch(racer.x, racer.z, racer.heading, track, proj.t);
 
-  // Forward acceleration & braking
-  let nextFwd = forwardSpeed;
-  if (!racer.finished) {
-    if (input.throttle > 0) {
-      nextFwd +=
-        input.throttle *
-        stats.accelForce *
-        handling.accelMult *
-        (racer.boostTimer > 0 ? 1.45 : 1.0) *
-        clampedDt;
-    }
-    if (input.brake > 0) {
-      if (nextFwd > 1) {
-        nextFwd -= input.brake * stats.accelForce * 1.65 * handling.brakeMult * clampedDt;
-      } else {
-        nextFwd -= input.brake * stats.accelForce * 0.65 * handling.brakeMult * clampedDt; // Reverse
-      }
-    }
-  }
-
-  // Rolling drag + top speed soft cap
-  nextFwd *= Math.exp(-surfaceDrag * clampedDt);
-  if (nextFwd > surfaceMaxSpeed) {
-    nextFwd += (surfaceMaxSpeed - nextFwd) * Math.min(1, 4.5 * clampedDt);
-  }
-  if (nextFwd < -18) nextFwd = -18;
-
-  // Lateral tire grip (reduced while actively dashing or stunned, modulated by road weather condition)
-  const baseGrip =
-    racer.dashTimer > 0 ? 1.8 : racer.stunTimer > 0 ? 2.2 : stats.lateralGrip * handling.gripMult;
-  const nextLat = lateralSpeed * Math.exp(-baseGrip * clampedDt);
-
-  racer.vx = nFwdX * nextFwd + nRightX * nextLat;
-  racer.vz = nFwdZ * nextFwd + nRightZ * nextLat;
+  const dyn = integrateVehicleDynamics(
+    racer,
+    input,
+    stats,
+    {
+      surface,
+      weather,
+      slopePitchRad,
+      airborne: false,
+      onRoad,
+      boostActive: racer.boostTimer > 0,
+      allowDriving: !racer.finished,
+    },
+    clampedDt,
+    DASH_DURATION,
+    DASH_COOLDOWN,
+  );
 
   racer.x += racer.vx * clampedDt;
   racer.z += racer.vz * clampedDt;
-  racer.speed = nextFwd;
 
-  // Outer barrier containment (soft wall bounce beyond shoulder)
+  // Hard physical collision with the rendered concrete/Armco track fence (exact OBB extent against inner face)
   const postProj = projectOntoTrack(racer.x, racer.z, track, proj.t);
-  const barrierLimit = halfRoad + 4.2;
+  const wallNx = postProj.sample.nx;
+  const wallNz = postProj.sample.nz;
+  const wallTx = postProj.sample.tx;
+  const wallTz = postProj.sample.tz;
+  const fwdX = Math.sin(racer.heading);
+  const fwdZ = Math.cos(racer.heading);
+  const fwdDotN = Math.abs(fwdX * wallNx + fwdZ * wallNz);
+  const rightDotN = Math.sqrt(Math.max(0, 1 - fwdDotN * fwdDotN));
+  const carHalfLength = 2.12;
+  const carHalfWidth = 1.04;
+  const projectedHalfExtent = fwdDotN * carHalfLength + rightDotN * carHalfWidth;
+  const barrierLimit = Math.max(
+    halfRoad + 0.35,
+    halfRoad + TRACK_BARRIER_INNER_FACE_OFFSET - projectedHalfExtent,
+  );
+
   if (Math.abs(postProj.lateralOffset) > barrierLimit) {
-    const sign = Math.sign(postProj.lateralOffset);
-    racer.x = postProj.sample.x + postProj.sample.nx * sign * barrierLimit;
-    racer.z = postProj.sample.z + postProj.sample.nz * sign * barrierLimit;
-    // Reflect outward velocity component
-    const vn = racer.vx * postProj.sample.nx + racer.vz * postProj.sample.nz;
-    if (vn * sign > 0) {
-      racer.vx -= postProj.sample.nx * vn * 1.35;
-      racer.vz -= postProj.sample.nz * vn * 1.35;
-      racer.vx *= 0.88;
-      racer.vz *= 0.88;
+    const sign = Math.sign(postProj.lateralOffset) || 1;
+    // Clamp strictly inside the hard concrete/Armco inner face so chassis & bumpers never penetrate
+    racer.x = postProj.sample.x + wallNx * sign * barrierLimit;
+    racer.z = postProj.sample.z + wallNz * sign * barrierLimit;
+
+    // Decompose velocity into outward normal & along-wall tangent
+    const vn = racer.vx * wallNx + racer.vz * wallNz;
+    const vt = racer.vx * wallTx + racer.vz * wallTz;
+    const outwardSpeed = vn * sign;
+
+    if (outwardSpeed > 0) {
+      // Solid elastic-inelastic rebound back inward off the barrier
+      const restitution = outwardSpeed > 14 ? 0.38 : 0.28;
+      const reboundInward = Math.min(11.5, Math.max(1.4, outwardSpeed * restitution));
+      const newVn = -sign * reboundInward;
+
+      // Tangential scraping friction proportional to normal impact force
+      const impactRatio = Math.min(1, outwardSpeed / 30);
+      const tangentRetention = Math.max(0.42, 1 - impactRatio * 0.48);
+      const newVt = vt * tangentRetention;
+
+      racer.vx = wallTx * newVt + wallNx * newVn;
+      racer.vz = wallTz * newVt + wallNz * newVn;
+
+      // Deflect vehicle nose cleanly away from the wall on oblique/head-on hits
+      const desiredSign = vt >= -1.5 ? 1 : -1;
+      const wallHeading = Math.atan2(wallTx * desiredSign, wallTz * desiredSign);
+      let headingDiff = wallHeading - racer.heading;
+      while (headingDiff > Math.PI) headingDiff -= Math.PI * 2;
+      while (headingDiff < -Math.PI) headingDiff += Math.PI * 2;
+      const deflectWeight = Math.min(0.45, 0.12 + impactRatio * 0.32);
+      racer.heading += headingDiff * deflectWeight;
+      racer.yawRate = (racer.yawRate ?? 0) * 0.25;
+
+      const postFwdX = Math.sin(racer.heading);
+      const postFwdZ = Math.cos(racer.heading);
+      racer.speed = racer.vx * postFwdX + racer.vz * postFwdZ;
+
+      if (outwardSpeed > 3.5) {
+        wallImpact = Math.max(0.2, Math.min(1.0, (outwardSpeed - 2.5) / 22));
+      }
+    } else {
+      // Scraping flush along the fence: apply gentle rail friction without sticking
+      racer.vx *= 0.96;
+      racer.vz *= 0.96;
+      racer.speed = racer.vx * fwdX + racer.vz * fwdZ;
     }
   }
 
@@ -438,7 +538,90 @@ export function stepVehicle(
     racer.totalProgress = (racer.lap - 1) + effectiveT;
   }
 
-  return { dashed, boosted, lapCompleted };
+  return { dashed: dyn.dashed, boosted: boosted || dyn.nitroTriggered, lapCompleted, wallImpact };
+}
+
+/**
+ * Manually recovers a stuck/off-track vehicle back onto the nearest clear
+ * centerline spot on the circuit, upright and aligned with traffic flow.
+ * Enforces cooldown to prevent exploitation. Never runs automatically on off-track driving.
+ */
+export function recoverCircuitVehicle(
+  racer: RacerState,
+  track: CompiledTrack,
+  allRacers: readonly RacerState[] = [],
+  placedPropBoxes: readonly WorldOBB[] = [],
+  bypassCooldown = false,
+): boolean {
+  if (!bypassCooldown && (racer.recoveryCooldown ?? 0) > 0) {
+    return false;
+  }
+  const proj = projectOntoTrack(racer.x, racer.z, track, racer.trackT);
+  const sample = proj.sample;
+  const maxLat = Math.max(2.5, track.def.roadWidth * 0.36);
+  const candidateOffsets = [0, 3.4, -3.4, 5.8, -5.8].filter((o) => Math.abs(o) <= maxLat + 0.5);
+  const carY = sampleTrackSurfaceElevation(sample.x, sample.z, track, proj.t);
+
+  let chosenX = sample.x;
+  let chosenZ = sample.z;
+
+  for (const lat of candidateOffsets) {
+    const cx = sample.x + sample.nx * lat;
+    const cz = sample.z + sample.nz * lat;
+
+    // Check clearance against other cars
+    let blocked = false;
+    for (const other of allRacers) {
+      if (other.id === racer.id) continue;
+      if (Math.hypot(other.x - cx, other.z - cz) < CAR_RADIUS * 2.4) {
+        blocked = true;
+        break;
+      }
+    }
+    if (blocked) continue;
+
+    // Check clearance against solid track obstacles
+    if (track.def.obstacles) {
+      for (const obs of track.def.obstacles) {
+        if (obs.kind === 'cone_cluster') continue;
+        const os = sampleTrackAt(track, obs.t);
+        const ox = os.x + os.nx * obs.lateral;
+        const oz = os.z + os.nz * obs.lateral;
+        if (Math.hypot(ox - cx, oz - cz) < CAR_RADIUS + 2.2) {
+          blocked = true;
+          break;
+        }
+      }
+    }
+    if (blocked) continue;
+
+    // Check clearance against Track Builder solid props
+    for (const box of placedPropBoxes) {
+      if (box.minY > carY + 1.55 || box.maxY < carY - 0.5) continue;
+      const dx = cx - box.cx;
+      const dz = cz - box.cz;
+      const lx = dx * box.cosY - dz * box.sinY;
+      const lz = dx * box.sinY + dz * box.cosY;
+      if (Math.abs(lx) < box.halfW + CAR_RADIUS + 0.5 && Math.abs(lz) < box.halfD + CAR_RADIUS + 0.5) {
+        blocked = true;
+        break;
+      }
+    }
+
+    if (!blocked) {
+      chosenX = cx;
+      chosenZ = cz;
+      break;
+    }
+  }
+
+  applyRecoveryPose(racer, {
+    x: chosenX,
+    z: chosenZ,
+    heading: Math.atan2(sample.tx, sample.tz),
+    trackT: proj.t,
+  });
+  return true;
 }
 
 export function reconcileRacerFromServer(

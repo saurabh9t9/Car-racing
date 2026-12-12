@@ -1,7 +1,45 @@
 export type ChassisId = 'coupe' | 'bruiser' | 'wedge';
-export type WingId = 'none' | 'ducktail' | 'gt_wing' | 'twin_fin';
-export type WheelId = 'alloy_5' | 'aero_disc' | 'deep_dish';
-export type PaintFinish = 'metallic' | 'matte';
+export type WingId =
+  | 'none'
+  | 'stock'
+  | 'ducktail'
+  | 'gt_wing'
+  | 'twin_fin'
+  | 'swan_neck'
+  | 'carbon_blade';
+export type WheelId =
+  | 'stock'
+  | 'alloy_5'
+  | 'aero_disc'
+  | 'deep_dish'
+  | 'mesh_10'
+  | 'split_6'
+  | 'turbine'
+  | 'centerlock';
+export type PaintFinish = 'metallic' | 'matte' | 'gloss' | 'satin' | 'pearl' | 'chrome';
+export type TireStyleId = 'street' | 'semi_slick' | 'racing_slick' | 'whitewall' | 'yellow_letter';
+export type BodyKitId = 'stock' | 'street_splitter' | 'gt_aero' | 'widebody' | 'track_diffuser';
+export type DecalPatternId =
+  | 'none'
+  | 'center_stripe'
+  | 'dual_stripe'
+  | 'side_flash'
+  | 'rally_blocks'
+  | 'number_roundel'
+  | 'sunset_fade';
+export type TaillightTintId = 'stock' | 'smoked' | 'clear';
+
+export type VehicleClassId = 'formula' | 'gt3' | 'hypercar' | 'touring' | 'suv';
+export type DrivingCameraMode = 'chase' | 'hood' | 'bumper' | 'far_chase';
+export type SurfaceType =
+  | 'asphalt'
+  | 'wet_asphalt'
+  | 'grass'
+  | 'dirt'
+  | 'sand'
+  | 'snow'
+  | 'shallow_water'
+  | 'deep_water';
 
 export interface VehicleStats {
   speed: number;    // 1..10
@@ -16,8 +54,20 @@ export interface VehicleConfig {
   wing: WingId;
   wheels: WheelId;
   primaryColor: string;
+  secondaryColor?: string;
   accentColor: string;
   finish: PaintFinish;
+  rimColor?: string;
+  caliperColor?: string;
+  tireStyle?: TireStyleId;
+  bodyKit?: BodyKitId;
+  decalPattern?: DecalPatternId;
+  decalColor?: string;
+  racingNumber?: string;
+  headlightColor?: string;
+  taillightTint?: TaillightTintId;
+  underglowEnabled?: boolean;
+  underglowColor?: string;
   stats: VehicleStats;
 }
 
@@ -209,6 +259,9 @@ export interface RaceInput {
   brake: number;    // 0..1
   steer: number;    // -1 (left) .. +1 (right)
   dash: -1 | 0 | 1; // -1 left ram, +1 right ram
+  handbrake?: number; // 0..1
+  nitro?: number;     // 0..1
+  recover?: boolean;
 }
 
 export interface RacerState {
@@ -232,6 +285,27 @@ export interface RacerState {
   dashDir: -1 | 0 | 1;
   stunTimer: number;     // >0 after getting rammed
   boostTimer: number;    // >0 after hitting a boost pad
+  // Realistic driving telemetry
+  gear?: number;             // -1 = Reverse, 1..8
+  rpm?: number;
+  redlineRpm?: number;
+  nitro?: number;            // 0..100 (remaining burst % when active, or recharge % during cooldown)
+  nitroActive?: boolean;
+  nitroTimer?: number;       // Seconds remaining in active timed Nitro boost
+  nitroCooldown?: number;    // Seconds remaining in automatic Nitro recharge cooldown
+  surface?: SurfaceType;
+  slipAngle?: number;        // Radians
+  driftFactor?: number;      // 0..1
+  wheelSpin?: number;        // Cumulative wheel rotation radians
+  wheelAngularVel?: number;  // Wheel angular velocity rad/s
+  wheelRadius?: number;      // Active wheel radius in meters
+  weightPitch?: number;      // Radians (+nose dive, -squat)
+  weightRoll?: number;       // Radians (+right roll)
+  suspensionHeave?: number;  // Meters
+  suspensionVelY?: number;   // m/s
+  yawRate?: number;          // rad/s
+  recoveryCooldown?: number; // Seconds remaining before next manual recovery
+  recoverGhostTimer?: number;
   // Optional 3D open-world vertical & biome telemetry
   y?: number;
   vy?: number;
@@ -299,6 +373,7 @@ export type ClientMessage =
   | { type: 'room:rematch' }
   | { type: 'openworld:warp'; zone: TrackTheme }
   | { type: 'openworld:weather'; weather: WeatherPreset }
+  | { type: 'race:recover' }
   | { type: 'race:input'; input: RaceInput; sequence: number };
 
 export type ServerMessage =

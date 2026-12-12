@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { TRACK_BARRIER_OFFSET } from '../shared/physics';
 import { getEmbankmentSkirtSpread } from '../shared/propColliders';
 import type { WaterRenderMode } from '../shared/graphicsQuality';
 import {
@@ -23,6 +24,7 @@ import {
 import { glbFactory } from '../trackBuilder/engine/glbFactory';
 import { buildBiomeLandmarksAndInfra } from './biomeLandmarks';
 import { getCachedCustomEnv } from './customModels';
+import { disposeObject3D } from './threeUtils';
 import {
   cloneEnvAssetGroup,
   getAsphaltRoadTexture,
@@ -946,8 +948,8 @@ export function buildTrackScene(
     group.add(leftSkirt, rightSkirt);
   }
 
-  // 4. Continuous Concrete & Armco Guardrail Barriers along outer boundaries
-  const barrierOffset = halfW + 4.35;
+  // 4. Continuous Concrete & Armco Guardrail Barriers along outer boundaries (synced with physics TRACK_BARRIER_OFFSET)
+  const barrierOffset = halfW + TRACK_BARRIER_OFFSET;
   const barrierMat = new THREE.MeshStandardMaterial({
     color: 0x9aa4b2,
     map: concreteTex,
@@ -1892,23 +1894,12 @@ export function buildTrackScene(
       water.dispose();
     }
     biomeLandmarks.dispose();
-    group.traverse((obj) => {
-      if ((obj as THREE.Mesh).isMesh || (obj as THREE.InstancedMesh).isInstancedMesh || (obj as THREE.Points).isPoints) {
-        const m = obj as THREE.Mesh;
-        if (m.userData.sharedCustomEnv || m.userData.isProceduralWater) return;
-        if (!m.userData.sharedEnvGeo) {
-          m.geometry?.dispose();
-        }
-        const disposeMat = (mat: THREE.Material | undefined) => {
-          if (!mat || mat.userData.sharedEnvMat) return;
-          mat.dispose();
-        };
-        if (Array.isArray(m.material)) {
-          m.material.forEach(disposeMat);
-        } else {
-          disposeMat(m.material);
-        }
-      }
+    disposeObject3D(group, {
+      includePoints: true,
+      shouldSkipObject: (obj) =>
+        Boolean(obj.userData.sharedCustomEnv || obj.userData.isProceduralWater),
+      shouldSkipGeometry: (obj) => Boolean(obj.userData.sharedEnvGeo),
+      shouldSkipMaterial: (mat) => Boolean(mat.userData.sharedEnvMat),
     });
     asphaltBump.dispose();
     centerDashTex.dispose();

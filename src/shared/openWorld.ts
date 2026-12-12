@@ -1,5 +1,6 @@
 import { CAR_RADIUS, DASH_COOLDOWN, DASH_DURATION, BOOST_DURATION, getEffectiveStats } from './physics';
 import { clampNum } from './propColliders';
+import { classifyOpenWorldSurface } from './surfacePhysics';
 import { STARTER_TRACKS } from './trackMath';
 import type {
   OpenWorldZoneId,
@@ -10,7 +11,11 @@ import type {
   TrackTheme,
   WeatherPreset,
 } from './types';
-import { resolveWeatherHandling } from './weather';
+import {
+  applyRecoveryPose,
+  integrateVehicleDynamics,
+  NITRO_MAX,
+} from './vehicleDynamics';
 
 export const OPEN_WORLD_TRACK_ID = 'open-world-7k';
 export const OPEN_WORLD_SIZE = 7000;
@@ -1537,6 +1542,24 @@ export function createOpenWorldRacers(
       dashDir: 0,
       stunTimer: 0,
       boostTimer: 0,
+      gear: 1,
+      rpm: 1250,
+      redlineRpm: 8500,
+      nitro: NITRO_MAX,
+      nitroActive: false,
+      surface: 'asphalt',
+      slipAngle: 0,
+      driftFactor: 0,
+      wheelSpin: 0,
+      wheelAngularVel: 0,
+      wheelRadius: 0.35,
+      weightPitch: 0,
+      weightRoll: 0,
+      suspensionHeave: 0,
+      suspensionVelY: 0,
+      yawRate: 0,
+      recoveryCooldown: 0,
+      recoverGhostTimer: 0,
       distanceKm: 0,
       currentZone: startZone,
       lap: 1,
@@ -1569,6 +1592,97 @@ export function warpRacerToZone(racer: RacerState, zone: TrackTheme, slotIdx = 0
   racer.currentZone = zone;
 }
 
+export function findNearestOpenWorldRoadPose(
+  x: number,
+  z: number,
+): { x: number; y: number; z: number; heading: number; nx: number; nz: number; zoneId: OpenWorldZoneId } {
+  let bestDistSq = Infinity;
+  let bestSeg: OpenWorldRoadSegment | null = null;
+  let bestX = 0;
+  let bestY = 0;
+  let bestZ = 0;
+
+  for (let i = 0; i < ALL_ROAD_SEGMENTS.length; i++) {
+    const seg = ALL_ROAD_SEGMENTS[i];
+    if (seg.isBridge) continue;
+    const pax = x - seg.ax;
+    const paz = z - seg.az;
+    const projLen = clampNum(pax * seg.tx + paz * seg.tz, 0, seg.len);
+    const px = seg.ax + seg.tx * projLen;
+    const pz = seg.az + seg.tz * projLen;
+    const d2 = (x - px) * (x - px) + (z - pz) * (z - pz);
+    if (d2 < bestDistSq) {
+      bestDistSq = d2;
+      bestSeg = seg;
+      bestX = px;
+      bestZ = pz;
+      const frac = seg.len > 1e-4 ? projLen / seg.len : 0;
+      bestY = seg.ay + (seg.by - seg.ay) * frac;
+    }
+  }
+
+  if (!bestSeg) {
+    const fallback = getZoneSpawnPose('alpine', 0);
+    return { ...fallback, nx: -Math.cos(fallback.heading), nz: Math.sin(fallback.heading), zoneId: 'alpine' };
+  }
+
+  return {
+    x: bestX,
+    y: bestY,
+    z: bestZ,
+    heading: Math.atan2(bestSeg.tx, bestSeg.tz),
+    nx: bestSeg.nx,
+    nz: bestSeg.nz,
+    zoneId: bestSeg.zoneId,
+  };
+}
+
+/**
+ * Manually recovers a stuck/submerged vehicle in Open World onto the nearest
+ * dry non-bridge road segment, avoiding collisions with nearby cars.
+ */
+export function recoverOpenWorldVehicle(
+  racer: RacerState,
+  allRacers: readonly RacerState[] = [],
+  bypassCooldown = false,
+): boolean {
+  if (!bypassCooldown && (racer.recoveryCooldown ?? 0) > 0) {
+    return false;
+  }
+  const nearest = findNearestOpenWorldRoadPose(racer.x, racer.z);
+  const candidateOffsets = [0, 3.6, -3.6, 6.2, -6.2];
+  let chosenX = nearest.x;
+  let chosenZ = nearest.z;
+
+  for (const lat of candidateOffsets) {
+    const cx = nearest.x + nearest.nx * lat;
+    const cz = nearest.z + nearest.nz * lat;
+    let blocked = false;
+    for (const other of allRacers) {
+      if (other.id === racer.id) continue;
+      if (Math.hypot(other.x - cx, other.z - cz) < CAR_RADIUS * 2.4) {
+        blocked = true;
+        break;
+      }
+    }
+    if (!blocked) {
+      chosenX = cx;
+      chosenZ = cz;
+      break;
+    }
+  }
+
+  const surf = sampleOpenWorldSurface(chosenX, chosenZ);
+  applyRecoveryPose(racer, {
+    x: chosenX,
+    y: surf.y,
+    z: chosenZ,
+    heading: nearest.heading,
+  });
+  racer.currentZone = surf.zoneId;
+  return true;
+}
+
 export function stepOpenWorldVehicle(
   racer: RacerState,
   input: RaceInput,
@@ -1580,56 +1694,7 @@ export function stepOpenWorldVehicle(
   if (clampedDt <= 0) return { dashed: false, boosted: false };
 
   const stats = getEffectiveStats(racer.car);
-  const handling = resolveWeatherHandling(weather);
-  let dashed = false;
   let boosted = false;
-
-  racer.dashTimer = Math.max(0, racer.dashTimer - clampedDt);
-  racer.dashCooldown = Math.max(0, racer.dashCooldown - clampedDt);
-  racer.stunTimer = Math.max(0, racer.stunTimer - clampedDt);
-  racer.boostTimer = Math.max(0, racer.boostTimer - clampedDt);
-  if (racer.dashTimer <= 0) racer.dashDir = 0;
-
-  if (input.dash !== 0 && racer.dashCooldown <= 0 && racer.dashTimer <= 0) {
-    racer.dashDir = input.dash;
-    racer.dashTimer = DASH_DURATION;
-    racer.dashCooldown = DASH_COOLDOWN;
-    dashed = true;
-
-    const rightX = -Math.cos(racer.heading);
-    const rightZ = Math.sin(racer.heading);
-    const fwdX = Math.sin(racer.heading);
-    const fwdZ = Math.cos(racer.heading);
-    const lateralPulse = 24 + racer.car.stats.ram * 0.9;
-    racer.vx += rightX * input.dash * lateralPulse + fwdX * 5.5;
-    racer.vz += rightZ * input.dash * lateralPulse + fwdZ * 5.5;
-  }
-
-  const fwdX = Math.sin(racer.heading);
-  const fwdZ = Math.cos(racer.heading);
-  const rightX = -Math.cos(racer.heading);
-  const rightZ = Math.sin(racer.heading);
-
-  const forwardSpeed = racer.vx * fwdX + racer.vz * fwdZ;
-  const lateralSpeed = racer.vx * rightX + racer.vz * rightZ;
-
-  const speedFactor = Math.min(1, Math.abs(forwardSpeed) / 10);
-  const stunMult = racer.stunTimer > 0 ? 0.35 : 1.0;
-  const reverseSign = forwardSpeed >= -1 ? 1 : -1;
-  racer.steerAngle += (input.steer - racer.steerAngle) * Math.min(1, 14 * clampedDt);
-  racer.heading +=
-    -racer.steerAngle *
-    stats.turnRate *
-    handling.steerMult *
-    speedFactor *
-    reverseSign *
-    stunMult *
-    clampedDt;
-
-  const nFwdX = Math.sin(racer.heading);
-  const nFwdZ = Math.cos(racer.heading);
-  const nRightX = -Math.cos(racer.heading);
-  const nRightZ = Math.sin(racer.heading);
 
   const preSurf = sampleOpenWorldSurface(racer.x, racer.z);
   const prevY = racer.y ?? preSurf.y;
@@ -1640,53 +1705,42 @@ export function stepOpenWorldVehicle(
     racer.boostTimer = BOOST_DURATION;
   }
 
-  const boostMult = racer.boostTimer > 0 ? 1.32 : 1.0;
-  const surfaceMaxSpeed =
-    (preSurf.onRoad ? stats.maxSpeed * handling.topSpeedMult : stats.maxSpeed * 0.78) * boostMult;
-  const surfaceDrag = (preSurf.onRoad ? 0.44 : 1.15) * handling.dragMult;
+  const desertWeight = getDesertSandstormWeight(racer.x, racer.z);
+  const surface = classifyOpenWorldSurface(
+    {
+      onRoad: preSurf.onRoad,
+      onBridge: preSurf.onBridge,
+      terrainY: preSurf.terrainY,
+      zoneId: preSurf.zoneId,
+      desertWeight,
+      waterY: OPEN_WORLD_WATER_Y,
+    },
+    weather,
+  );
+  const slopePitchRad = airborne ? 0 : getOpenWorldSlopePitch(racer.x, racer.z, racer.heading);
 
-  let nextFwd = forwardSpeed;
-  if (!airborne) {
-    if (input.throttle > 0) {
-      nextFwd +=
-        input.throttle *
-        stats.accelForce *
-        handling.accelMult *
-        (racer.boostTimer > 0 ? 1.45 : 1.0) *
-        clampedDt;
-    }
-    if (input.brake > 0) {
-      if (nextFwd > 1) {
-        nextFwd -= input.brake * stats.accelForce * 1.65 * handling.brakeMult * clampedDt;
-      } else {
-        nextFwd -= input.brake * stats.accelForce * 0.65 * handling.brakeMult * clampedDt;
-      }
-    }
-  }
-
-  nextFwd *= Math.exp(-surfaceDrag * clampedDt);
-  if (nextFwd > surfaceMaxSpeed) {
-    nextFwd += (surfaceMaxSpeed - nextFwd) * Math.min(1, 4.5 * clampedDt);
-  }
-  if (nextFwd < -20) nextFwd = -20;
-
-  const baseGrip = airborne
-    ? 0.65
-    : racer.dashTimer > 0
-      ? 1.8
-      : racer.stunTimer > 0
-        ? 2.2
-        : (preSurf.onRoad ? stats.lateralGrip : stats.lateralGrip * 0.72) * handling.gripMult;
-  const nextLat = lateralSpeed * Math.exp(-baseGrip * clampedDt);
-
-  racer.vx = nFwdX * nextFwd + nRightX * nextLat;
-  racer.vz = nFwdZ * nextFwd + nRightZ * nextLat;
+  const dyn = integrateVehicleDynamics(
+    racer,
+    input,
+    stats,
+    {
+      surface,
+      weather,
+      slopePitchRad,
+      airborne,
+      onRoad: preSurf.onRoad || preSurf.onBridge,
+      boostActive: racer.boostTimer > 0,
+      allowDriving: true,
+    },
+    clampedDt,
+    DASH_DURATION,
+    DASH_COOLDOWN,
+  );
 
   const prevX = racer.x;
   const prevZ = racer.z;
   racer.x += racer.vx * clampedDt;
   racer.z += racer.vz * clampedDt;
-  racer.speed = nextFwd;
 
   const limit = OPEN_WORLD_PLAYABLE_HALF - CAR_RADIUS;
   if (racer.x > limit) {
@@ -1711,13 +1765,20 @@ export function stepOpenWorldVehicle(
   if (
     preSurf.activeRamp?.kind === 'jump' &&
     !postSurf.activeRamp &&
-    Math.abs(nextFwd) > 16
+    Math.abs(racer.speed) > 16
   ) {
-    nextVy = Math.max(nextVy, Math.min(15.5, (Math.abs(nextFwd) / 52) * preSurf.activeRamp.launchSpeedY));
+    nextVy = Math.max(
+      nextVy,
+      Math.min(15.5, (Math.abs(racer.speed) / 52) * preSurf.activeRamp.launchSpeedY),
+    );
     nextY = Math.max(nextY, prevY + 0.15);
   }
 
   if (nextY <= postSurf.y) {
+    // Landing compression impulse into suspension heave
+    if (nextVy < -3.5) {
+      racer.suspensionVelY = Math.max(-2.5, (racer.suspensionVelY ?? 0) + nextVy * 0.14);
+    }
     nextY = postSurf.y;
     nextVy = 0;
   }
@@ -1730,7 +1791,7 @@ export function stepOpenWorldVehicle(
   racer.distanceKm = (racer.distanceKm ?? 0) + movedMeters / 1000;
   racer.totalProgress = racer.distanceKm + racer.ramHits * 0.25;
 
-  return { dashed, boosted };
+  return { dashed: dyn.dashed, boosted: boosted || dyn.nitroTriggered };
 }
 
 export function computeOpenWorldBotInput(

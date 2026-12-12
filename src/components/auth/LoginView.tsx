@@ -1,13 +1,13 @@
 import React, { useState } from 'react';
 import AlertCircle from 'lucide-react/dist/esm/icons/alert-circle.js';
 import ArrowRight from 'lucide-react/dist/esm/icons/arrow-right.js';
-import CheckCircle2 from 'lucide-react/dist/esm/icons/check-circle-2.js';
 import Eye from 'lucide-react/dist/esm/icons/eye.js';
 import EyeOff from 'lucide-react/dist/esm/icons/eye-off.js';
 import Loader2 from 'lucide-react/dist/esm/icons/loader-2.js';
 import { useAuth } from '../../context/AuthContext';
 import { isValidEmailAddress, normalizeEmail } from '../../lib/authApi';
 import { AuthShell, GoogleGlyph } from './AuthShell';
+import { AuthBanner } from './AuthFormParts';
 
 export const LoginView: React.FC = () => {
   const {
@@ -135,12 +135,7 @@ export const LoginView: React.FC = () => {
           </div>
         )}
 
-        {notice && (
-          <div className="rounded-lg border border-emerald-500/35 bg-emerald-500/12 px-3 py-2.5 flex items-start gap-2 text-xs text-emerald-200">
-            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-            <span>{notice}</span>
-          </div>
-        )}
+        {notice && <AuthBanner variant="success" message={notice} />}
 
         <form onSubmit={(e) => void handlePasswordSubmit(e)} className="space-y-3 short-landscape:space-y-2" noValidate>
           <div className="grid grid-cols-1 short-landscape:grid-cols-2 gap-3 short-landscape:gap-2.5">

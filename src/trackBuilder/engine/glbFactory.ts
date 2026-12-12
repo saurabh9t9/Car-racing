@@ -1,13 +1,16 @@
 import * as THREE from 'three';
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
-import { KTX2Loader } from 'three/examples/jsm/loaders/KTX2Loader.js';
-import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
+import type { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import {
+  createConfiguredGltfLoader,
+  disposeObject3D,
+  initSharedKtx2Support,
+  isSharedKtx2Detected,
+} from '../../game/threeUtils';
 import type { GLBAssetCatalogItem } from '../types/track';
 import { extractLocalColliders } from './physicsColliders';
 import type { ProjectGlbCatalogItem } from '../../shared/types';
@@ -200,10 +203,7 @@ function normalizeParsedAssetScale(group: THREE.Group, category: GLBAssetCatalog
 
 export class GLBAssetFactory {
   private exporter = new GLTFExporter();
-  private loader = new GLTFLoader();
-  private dracoLoader = new DRACOLoader();
-  private ktx2Loader = new KTX2Loader();
-  private ktx2Detected = false;
+  private loader: GLTFLoader = createConfiguredGltfLoader();
   private catalog: GLBAssetCatalogItem[] = [];
   private templateCache = new Map<string, THREE.Group>();
   private inFlightLoads = new Map<string, Promise<THREE.Group | null>>();
@@ -218,22 +218,8 @@ export class GLBAssetFactory {
   private initialized = false;
   private initPromise: Promise<GLBAssetCatalogItem[]> | null = null;
 
-  constructor() {
-    this.dracoLoader.setDecoderPath('/draco/');
-    this.loader.setDRACOLoader(this.dracoLoader);
-    this.loader.setMeshoptDecoder(MeshoptDecoder);
-    this.ktx2Loader.setTranscoderPath('/basis/');
-  }
-
   private ensureKtx2Support(renderer: THREE.WebGLRenderer | null) {
-    if (this.ktx2Detected || !renderer) return;
-    try {
-      this.ktx2Loader.detectSupport(renderer);
-      this.loader.setKTX2Loader(this.ktx2Loader);
-      this.ktx2Detected = true;
-    } catch {
-      // Ignore if KTX2 feature detection fails on software/fallback contexts
-    }
+    initSharedKtx2Support(renderer);
   }
 
   private getSharedThumbContext(): {
@@ -468,28 +454,7 @@ export class GLBAssetFactory {
     this.releaseEpoch += 1;
 
     for (const group of this.templateCache.values()) {
-      group.traverse((obj) => {
-        const mesh = obj as THREE.Mesh;
-        if (!mesh.isMesh) return;
-        mesh.geometry?.dispose();
-        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-        for (const mat of mats) {
-          if (!mat) continue;
-          const std = mat as THREE.MeshStandardMaterial;
-          for (const tex of [
-            std.map,
-            std.alphaMap,
-            std.emissiveMap,
-            std.normalMap,
-            std.roughnessMap,
-            std.metalnessMap,
-            std.aoMap,
-          ]) {
-            tex?.dispose();
-          }
-          mat.dispose();
-        }
-      });
+      disposeObject3D(group, { disposeTextures: true });
     }
     this.templateCache.clear();
     this.inFlightLoads.clear();
@@ -674,7 +639,7 @@ export class GLBAssetFactory {
       headerBytes[2] === 0x54 &&
       headerBytes[3] === 0x46;
 
-    if (!this.ktx2Detected) {
+    if (!isSharedKtx2Detected()) {
       let probeRenderer: THREE.WebGLRenderer | null = null;
       try {
         probeRenderer = new THREE.WebGLRenderer({ alpha: true });
